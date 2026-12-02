@@ -272,7 +272,8 @@ final class PanelResultActionsTests: XCTestCase {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString("sentinel", forType: .string)
         let context = makeContext(kind: .word)
@@ -311,7 +312,8 @@ final class PanelResultActionsTests: XCTestCase {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         let context = makeContext(kind: .word)
         let system = SystemDictionary.Entry(
             headword: "serendipity",
@@ -361,7 +363,8 @@ final class PanelResultActionsTests: XCTestCase {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString("sentinel", forType: .string)
         let context = makeContext(kind: .word)
@@ -393,7 +396,8 @@ final class PanelResultActionsTests: XCTestCase {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         let context = makeContext(kind: .sentence)
         let expected = "第一行，包含“引号”\nSecond line — résumé"
 
@@ -415,7 +419,8 @@ final class PanelResultActionsTests: XCTestCase {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         let customType = NSPasteboard.PasteboardType("com.glosspop.tests.payload")
         let customData = Data([0x00, 0x01, 0xFE, 0xFF])
         let originalItem = NSPasteboardItem()
@@ -444,25 +449,39 @@ final class PanelResultActionsTests: XCTestCase {
         XCTAssertEqual(pasteboard.data(forType: customType), customData)
     }
 
-    func testCopyDoesNotTouchPasteboardWhenATypeCannotBeMaterialised() throws {
+    func testCopySucceedsWhenPasteboardSnapshotIsUnavailable() throws {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
-        let promisedType = NSPasteboard.PasteboardType(
-            "com.glosspop.tests.promised"
-        )
-        let provider = EmptyPasteboardDataProvider()
-        let originalItem = NSPasteboardItem()
-        originalItem.setString("original", forType: .string)
-        originalItem.setDataProvider(provider, forTypes: [promisedType])
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
-        XCTAssertTrue(pasteboard.writeObjects([originalItem]))
-        XCTAssertTrue(pasteboard.types?.contains(promisedType) == true)
-        XCTAssertNil(pasteboard.data(forType: promisedType))
-        let changeCount = pasteboard.changeCount
+        XCTAssertTrue(pasteboard.setString("original", forType: .string))
         let context = makeContext(kind: .sentence)
-        var attemptedWrite = false
+
+        let outcome = try PanelResultActionPerformer.perform(
+            .copy(cardID: context.cardID),
+            currentCardID: context.cardID,
+            currentCopyText: "replacement",
+            currentVocabularyDraft: nil,
+            vocabularyStore: store,
+            pasteboard: pasteboard,
+            snapshotContents: { _ in nil }
+        )
+
+        XCTAssertEqual(outcome, .copied)
+        XCTAssertEqual(pasteboard.string(forType: .string), "replacement")
+    }
+
+    func testCopyReportsWriteFailureWhenPasteboardSnapshotIsUnavailable() throws {
+        let location = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: location.directory) }
+        let store = VocabularyStore(fileURL: location.file)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("original", forType: .string))
+        let context = makeContext(kind: .sentence)
 
         XCTAssertThrowsError(
             try PanelResultActionPerformer.perform(
@@ -472,26 +491,26 @@ final class PanelResultActionsTests: XCTestCase {
                 currentVocabularyDraft: nil,
                 vocabularyStore: store,
                 pasteboard: pasteboard,
-                writeString: { _, _ in
-                    attemptedWrite = true
-                    return true
+                snapshotContents: { _ in nil },
+                writeString: { _, _ in false },
+                restoreContents: { _ in
+                    XCTFail("There is no snapshot to restore.")
+                    return false
                 }
             )
         ) { error in
             XCTAssertEqual(error as? PanelResultActionError, .copyFailed)
         }
 
-        XCTAssertFalse(attemptedWrite)
-        XCTAssertEqual(pasteboard.changeCount, changeCount)
-        XCTAssertEqual(pasteboard.string(forType: .string), "original")
-        XCTAssertTrue(pasteboard.types?.contains(promisedType) == true)
+        XCTAssertNil(pasteboard.string(forType: .string))
     }
 
     func testCopyReportsWhenPreviousClipboardCannotBeRestored() throws {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString("original", forType: .string)
         let context = makeContext(kind: .sentence)
@@ -519,7 +538,8 @@ final class PanelResultActionsTests: XCTestCase {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }
         let store = VocabularyStore(fileURL: location.file)
-        let pasteboard = makePasteboard()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.setString("unchanged", forType: .string)
         let context = makeContext(kind: .word)
@@ -578,10 +598,6 @@ final class PanelResultActionsTests: XCTestCase {
         )
     }
 
-    private func makePasteboard() -> NSPasteboard {
-        NSPasteboard(name: .init("GlossPopTests.\(UUID().uuidString)"))
-    }
-
     private func makeLocation() throws -> (directory: URL, file: URL) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("GlossPopPanelActionTests-\(UUID().uuidString)", isDirectory: true)
@@ -591,12 +607,4 @@ final class PanelResultActionsTests: XCTestCase {
         )
         return (directory, directory.appendingPathComponent("vocabulary-v1.json"))
     }
-}
-
-private final class EmptyPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
-    func pasteboard(
-        _ pasteboard: NSPasteboard?,
-        item: NSPasteboardItem,
-        provideDataForType type: NSPasteboard.PasteboardType
-    ) {}
 }

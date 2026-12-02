@@ -108,6 +108,14 @@ enum ModelOutputLanguageValidator {
         let hypotheses = recognizer.languageHypotheses(withMaximum: 3)
         let confidence = hypotheses[dominant] ?? 0
         let detectedCode = dominant.rawValue
+        let expected = Locale.Language(identifier: expectedCode)
+        if TargetLanguage.isChinese(Locale.Language(identifier: detectedCode)), TargetLanguage.isChinese(expected) {
+            return compareChineseScript(
+                text: trimmed,
+                expected: expected,
+                confidence: InputClassifier.confidence(of: dominant, in: hypotheses)
+            )
+        }
         if TargetLanguage.sameLanguage(
             Locale.Language(identifier: detectedCode),
             Locale.Language(identifier: expectedCode)
@@ -118,6 +126,24 @@ enum ModelOutputLanguageValidator {
             return .mismatch(detectedCode: detectedCode)
         }
         return .inconclusive
+    }
+
+    // The recogniser's zh-Hans/zh-Hant split is a guess for script-neutral text, so the script is judged
+    // from the characters: neutral text satisfies either script, and only decisive evidence of the
+    // other script is a mismatch. `confidence` is the combined Chinese confidence.
+    static func compareChineseScript(
+        text: String,
+        expected: Locale.Language,
+        confidence: Double
+    ) -> ModelOutputLanguageMatch {
+        guard let script = ChineseScriptEvidence.classify(text).scriptCode else {
+            return confidence >= 0.25 ? .match : .inconclusive
+        }
+        let evidenced = "zh-\(script)"
+        if TargetLanguage.sameLanguage(Locale.Language(identifier: evidenced), expected) {
+            return confidence >= 0.25 ? .match : .inconclusive
+        }
+        return confidence >= 0.65 ? .mismatch(detectedCode: evidenced) : .inconclusive
     }
 }
 
@@ -275,7 +301,10 @@ struct ModelCapabilityAssessor: Sendable {
                 return languageOutcome(for: trimmed, expectedCode: firstLanguage)
             } catch {
                 try rethrowCancellation(error)
-                if !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // A deterministic failure would fail the same way again, and a later success would
+                // hide it from the report.
+                if !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !TranslationFlowPolicy.shouldRetry(after: error) {
                     return .failed(requestIssue(for: error))
                 }
                 lastError = error
@@ -394,7 +423,7 @@ struct ModelCapabilityAssessor: Sendable {
         switch error {
         case let refine as RefineError:
             switch refine {
-            case .invalidEndpoint:
+            case .invalidEndpoint, .redirectRefused:
                 return .request(message: message, inconclusive: false)
             case .http(let statusCode, _, _):
                 let inconclusive = statusCode == 401 || statusCode == 403
@@ -414,7 +443,7 @@ struct ModelCapabilityAssessor: Sendable {
     }
 
     private func diagnostic(_ error: Error) -> String {
-        UpstreamErrorDetail.sanitized(error.localizedDescription, redacting: redactions)
+        UpstreamErrorDetail.sanitized(TransportErrorDescription.message(for: error), redacting: redactions)
             ?? "Upstream error"
     }
 

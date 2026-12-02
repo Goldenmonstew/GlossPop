@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-// GlossPop — app-wide observable state. Placeholder for M1; grows in M2+.
+// App-wide observable state exposing the version string shown in the menu.
 @MainActor
 @Observable
 final class AppState {

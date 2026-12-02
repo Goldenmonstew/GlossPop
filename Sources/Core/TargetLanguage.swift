@@ -38,8 +38,9 @@ enum TargetLanguage {
 
     /// Best guess at the user's NATIVE language (母语), not just the macOS UI language: a Chinese speaker
     /// running macOS in English has preferredLanguages like [en-GB, zh-Hans-GB] — for them "first = en"
-    /// inverts the AI dictionary (释义/意思 swapped). This app's UI is Chinese-only, so when ANY preferred
-    /// language is Chinese, that's the native language; otherwise the system primary.
+    /// inverts the AI dictionary (释义/意思 swapped). Chinese speakers are the main audience, so when ANY
+    /// preferred language is Chinese it is assumed to be the native language; otherwise the system
+    /// primary. This is only the default — the user can change both languages in Settings.
     static func defaultFirst(preferred: [String] = Locale.preferredLanguages) -> String {
         for id in preferred {
             let lang = Locale.Language(identifier: id)
@@ -58,9 +59,46 @@ enum TargetLanguage {
     }
 
     /// Translation target: the first language, unless the text already IS the first language → second.
+    /// A Chinese `source` is expected to carry the evidence-based script from `normalisedSource`.
     static func resolve(source: Locale.Language) -> Locale.Language {
-        let first = Locale.Language(identifier: firstLanguage)
-        return sameLanguage(first, source) ? Locale.Language(identifier: secondLanguage) : first
+        resolve(source: source, first: firstLanguage, second: secondLanguage)
+    }
+
+    static func resolve(source: Locale.Language, first: String, second: String) -> Locale.Language {
+        let firstLang = Locale.Language(identifier: first)
+        let secondLang = Locale.Language(identifier: second)
+        if isChinese(source), isChinese(firstLang) {
+            // Chinese text for a Chinese native goes to the study language whatever its script, unless
+            // the pair is itself cross-script (zh-Hans + zh-Hant): then only text that is clearly in the
+            // other script is translated into the first language.
+            guard isChinese(secondLang), source.script != nil else { return secondLang }
+            return sameLanguage(firstLang, source) ? secondLang : firstLang
+        }
+        return sameLanguage(firstLang, source) ? secondLang : firstLang
+    }
+
+    /// The source language to report and route by. For Chinese the recogniser's zh-Hans/zh-Hant guess is
+    /// replaced by the script the characters show; script-neutral text takes the script of the user's own
+    /// Chinese language (first, else second), and keeps the recogniser's guess only when neither is Chinese.
+    static func normalisedSource(
+        detected: Locale.Language,
+        evidence: ChineseScriptEvidence,
+        first: String,
+        second: String
+    ) -> Locale.Language {
+        guard isChinese(detected) else { return detected }
+        if let script = evidence.scriptCode { return Locale.Language(identifier: "zh-\(script)") }
+        for code in [first, second] {
+            let language = Locale.Language(identifier: code)
+            if isChinese(language), let script = language.script?.identifier {
+                return Locale.Language(identifier: "zh-\(script)")
+            }
+        }
+        return detected
+    }
+
+    static func isChinese(_ language: Locale.Language) -> Bool {
+        language.languageCode?.identifier == "zh"
     }
 
     // zh-Hans → zh-Hant is a legitimate target (script differs), so only Chinese-with-same-script is "same".

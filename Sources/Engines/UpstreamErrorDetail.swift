@@ -23,9 +23,14 @@ enum UpstreamErrorDetail {
         return sanitized(text, redacting: [apiKey])
     }
 
-    /// Reads only a bounded prefix from a failed streaming response. Transport failures while reading an
-    /// already-known HTTP error fall back to status-only diagnostics; task cancellation still propagates.
     static func detail(from bytes: URLSession.AsyncBytes, apiKey: String) async throws -> String? {
+        guard let data = try await boundedBody(from: bytes) else { return nil }
+        return detail(from: data, apiKey: apiKey)
+    }
+
+    /// Reads a complete error body up to the byte limit, cancelling oversized responses early.
+    /// Transport failures discard partial bodies, while task cancellation still propagates.
+    static func boundedBody(from bytes: URLSession.AsyncBytes) async throws -> Data? {
         var data = Data()
         data.reserveCapacity(maximumBodyBytes)
         var complete = true
@@ -49,8 +54,7 @@ enum UpstreamErrorDetail {
             return nil
         }
 
-        guard complete else { return nil }
-        return detail(from: data, apiKey: apiKey)
+        return complete ? data : nil
     }
 
     static func sanitized(_ raw: String, redacting sensitiveValues: [String] = []) -> String? {

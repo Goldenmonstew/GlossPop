@@ -10,6 +10,9 @@ enum SystemDictionary {
         let pronunciation: String
         let body: String        // the definition text (everything after headword | pron)
         let hasCJK: Bool        // true if the entry contains Chinese — used to nudge enabling a CN dictionary
+        /// IPA readings of this entry only (other homographs: `pronunciationGroups(for:)`). Empty for
+        /// pinyin and for entries without IPA.
+        var pronunciations: [PronunciationGroup] = []
     }
 
     /// Look up a term. nil when it isn't in any enabled dictionary (caller falls back to the LLM).
@@ -52,22 +55,82 @@ enum SystemDictionary {
             return Entry(headword: t, pronunciation: pron.joined(separator: " "),
                          body: formatBody(body), hasCJK: hasCJK)
         }
-        let headword = parts.first ?? t
+        let (headword, headLabel) = splitHead(parts[0], term: t)
         // Phrase guard: for a multi-word term, DCS often returns just the FIRST word's entry. That's a
         // sub-term hit, not the phrase — treat it as a miss so AI / translation handles the phrase.
         // Lenient compare: trailing punctuation, curly vs straight apostrophes, case, diacritics
         // and whitespace runs must NOT reject a legitimate phrase hit.
         if t.contains(where: { $0 == " " }), phraseNorm(headword) != phraseNorm(t) { return nil }
-        let pron = parts.count >= 3 ? parts[1] : ""
-        let rawBody = parts.count >= 3 ? parts[2...].joined(separator: " | ")
+        var pron = parts.count >= 3 ? parts[1] : ""
+        var rawBody = parts.count >= 3 ? parts[2...].joined(separator: " | ")
                     : (parts.count == 2 ? parts[1] : raw)
+        if !headLabel.isEmpty {
+            if let inflection = leadingInflection(headLabel: headLabel, parts: parts) {
+                pron = inflection.pronunciation
+                rawBody = inflection.body
+            } else {
+                // "record A. noun | pron | …": the part of speech opens the body as its section header.
+                rawBody = headLabel + " " + rawBody
+            }
+        }
+        let readings = pronunciationReadings(inEntry: raw, term: t)
         return Entry(headword: headword, pronunciation: pron,
-                     body: formatBody(rawBody), hasCJK: hasCJK)
+                     body: formatBody(rawBody), hasCJK: hasCJK,
+                     pronunciations: pronunciationGroups(fromEntries: [readings]))
+    }
+
+    static let headUsageNotePattern = #"(?:\([^()|]+\)\s+)?"#
+
+    /// Splits the text before the first " | " into the headword and what follows it: a homograph
+    /// number is dropped, and a part-of-speech label is returned with its preceding usage note.
+    /// Prefer the printed term before interpreting any numbers or parts of speech as suffixes.
+    static func splitHead(_ head: String, term: String) -> (headword: String, label: String) {
+        let h = head.trimmingCharacters(in: .whitespaces)
+        let norm = phraseNorm(term)
+        if !term.isEmpty, phraseNorm(h) == norm { return (h, "") }
+        let labelPattern = #"(\#(headUsageNotePattern)(?:[A-H]\.\s+)?(?:(?:\#(posQualifiers))\s+)*(?:\#(posWords))\b.*)"#
+        if !norm.isEmpty,
+           let suffixPattern = try? NSRegularExpression(pattern: #"^(?:\d{1,2}(?:\s+|$))?(?:\#(labelPattern))?$"#) {
+            for word in h.split(whereSeparator: { $0.isWhitespace }).dropFirst() {
+                let prefix = String(h[..<word.startIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard phraseNorm(prefix) == norm else { continue }
+                let suffix = String(h[word.startIndex...]) as NSString
+                guard let match = suffixPattern.firstMatch(in: suffix as String,
+                                                           range: NSRange(location: 0, length: suffix.length))
+                else { continue }
+                let labelRange = match.range(at: 1)
+                return (prefix, labelRange.location == NSNotFound ? "" : suffix.substring(with: labelRange))
+            }
+        }
+        let pattern = #"^(.+?)(?:\s+\d{1,2})?(?:\s+\#(labelPattern))?$"#
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: h, range: NSRange(location: 0, length: (h as NSString).length)) else {
+            return (h, "")
+        }
+        let ns = h as NSString
+        let label = m.range(at: 2).location == NSNotFound ? "" : ns.substring(with: m.range(at: 2))
+        return (ns.substring(with: m.range(at: 1)), label)
+    }
+
+    /// Monolingual Oxford prints an inflection's transcription before the headword's own:
+    /// "read verb (past and past participle read | rɛd |) [with object] | riːd | 1 …". Returns the
+    /// headword's transcription and a body that keeps the inflection inside its section header.
+    private static func leadingInflection(headLabel: String, parts: [String])
+        -> (pronunciation: String, body: String)? {
+        guard headLabel.filter({ $0 == "(" }).count > headLabel.filter({ $0 == ")" }).count,
+              parts.count >= 4,
+              let close = parts[1].range(of: " |)") else { return nil }
+        let inflection = String(parts[1][..<close.lowerBound])
+        let afterClose = String(parts[1][close.upperBound...])
+        guard pronunciationVariants(inField: inflection) != nil,
+              pronunciationVariants(inField: parts[2]) != nil else { return nil }
+        let header = headLabel + " | " + inflection + " |)" + afterClose
+        return (parts[2], header + " " + parts[3...].joined(separator: " | "))
     }
 
     /// Lenient phrase comparison: case/diacritic folded, curly→straight apostrophe, edge punctuation
     /// trimmed, internal whitespace collapsed ("Ice  cream." matches headword "ice cream").
-    private static func phraseNorm(_ s: String) -> String {
+    static func phraseNorm(_ s: String) -> String {
         let folded = s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             .replacingOccurrences(of: "\u{2019}", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
@@ -92,7 +155,7 @@ enum SystemDictionary {
 
     // DCS returns the whole entry as ONE flat run-on string. Insert line breaks so it's readable instead of
     // a wall of text: each part-of-speech section, numbered sense, "•" sub-sense, and ORIGIN/etc. on its own line.
-    private static let posWords = "noun|verb|adjective|adverb|pronoun|preposition|conjunction|exclamation|determiner|abbreviation|phrase"
+    static let posWords = "noun|verb|adjective|adverb|pronoun|preposition|conjunction|exclamation|determiner|abbreviation|phrase"
     static func formatBody(_ raw: String) -> String {
         var s = raw
         func re(_ pat: String, _ tmpl: String) {
@@ -102,7 +165,12 @@ enum SystemDictionary {
         re(#"\s*([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])\s*"#, "\n$1 ")
         for mark in ["▸", "‣"] { s = s.replacingOccurrences(of: mark, with: "\n   · ") }
         // English (Oxford) layout: POS sections, numbered senses, bullets, trailing headers.
-        re(#"\s*\b(\#(posWords))\s+\|\s+([^|]+?)\s+\|\s+"#, "\n\n$1  $2\n") // embedded "POS | pron |" → header
+        // Embedded "POS | pron |" → header, keeping a section letter, qualifier and grammar note with it
+        // ("B. transitive verb | BrE …, AmE … |", "verb [with object] | rɪˈkɔːd |").
+        re(#"\s*((?:\b[A-H]\.\s+)?(?:(?:\#(posQualifiers))\s+)*\b(?:\#(posWords))(?:\s+\[[^\]|]*\])*)\s+\|\s+([^|]+?)\s+\|\s+"#,
+           "\n\n$1  $2\n")
+        // Lettered sections without a transcription ("C. noun ①") start their own paragraph too.
+        re(#"\s+([A-H]\.\s+(?:(?:\#(posQualifiers))\s+)*(?:\#(posWords))\b)"#, "\n\n$1")
         re(#"([.:)])\s+(\d+)\s+"#, "$1\n$2. ")                              // numbered senses → own line
         s = s.replacingOccurrences(of: " • ", with: "\n   · ")              // bullet sub-senses
         re(#"\s+(ORIGIN|PHRASES|DERIVATIVES|PHRASAL VERBS?|USAGE)\b"#, "\n\n$1 ") // section headers
@@ -124,7 +192,8 @@ enum SystemDictionary {
         if t.range(of: #"^(ORIGIN|PHRASES|DERIVATIVES|PHRASAL VERBS?|USAGE)\b"#, options: .regularExpression) != nil {
             return .sectionHeader
         }
-        if t.range(of: #"^(\#(posWords))\b"#, options: .regularExpression) != nil { return .posHeader }
+        if t.range(of: #"^(?:[A-H]\.\s+)?(?:(?:\#(posQualifiers))\s+)*(\#(posWords))\b"#,
+                   options: .regularExpression) != nil { return .posHeader }
         return .plain
     }
 

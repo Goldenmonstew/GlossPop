@@ -28,7 +28,7 @@ final class PanelModel {
     var aiProvenance: String = ""          // " · 云" / " · 本机" for the AI section label
     var aiNote: String = ""                // failed-state explanation (未配置 / 失败 / 暂无结果)
     var essentialSubtitle: Bool = false    // failure/interruption notes must survive 简洁浮窗
-    var compact: Bool = PanelConfig.compact // mirrored so an OPEN panel re-renders when toggled
+    var compact: Bool                        // mirrored so an OPEN panel re-renders when toggled
     var context: PanelRequestContext?
     var copyText: String?
     var vocabularyDraft: VocabularyDraft?
@@ -36,9 +36,116 @@ final class PanelModel {
     var copyConfirmed = false
     private(set) var copyFeedbackGeneration: UInt64 = 0
     private(set) var resultActionError: ResultActionFailure?
+    /// System dictionary pronunciation groups of the headword; nil until known for this card.
+    var pronunciationGroups: [PronunciationGroup]?
+    /// The translation once it has finished streaming; nil before that and on word cards.
+    var finishedTranslation: String?
+    /// Interrupted translations can still be read with the footer speaker.
+    @ObservationIgnored var sentenceAutoReadFailed = false
+    /// Which reading the last tapped word was spoken with ("record · verb · /rɪˈkɔːd/").
+    var wordCaption: String?
+    @ObservationIgnored private var runsCache = SentenceRunsCache()
+    private let maxTokenisedWords: Int
+    /// Orders speech actions so a late word lookup cannot override a newer action.
+    @ObservationIgnored var speechActions = SpeechActionGeneration()
+    /// Exact text of the passage request that was started on this card (see
+    /// `SentenceSpeech.startedPassageText`).
+    var startedPassageText: String?
+
+    /// The side whose words can be tapped, or nil when the card shows its text plainly.
+    var tokenisedSide: TokenisedSide? {
+        guard let context else { return nil }
+        let choice = PassageSpeechPolicy.choice(
+            sourceLanguage: context.sourceLanguage,
+            targetLanguage: context.targetLanguage,
+            firstLanguage: firstLanguage()
+        )
+        guard let picked = SentenceSpeech.tokenisedText(
+            kind: context.kind,
+            isWordCard: isWordCard,
+            choice: choice,
+            source: context.source,
+            translationUnderWay: refining,
+            finishedTranslation: finishedTranslation,
+            hasVoice: choice.map { speech?.canSpeak(language: $0.language) ?? false } ?? false
+        ) else { return nil }
+        guard let runs = runs(of: picked.text, language: picked.language) else { return nil }
+        return TokenisedSide(side: picked.side, language: picked.language, text: picked.text, runs: runs)
+    }
+
+    /// Tokenising runs on every render otherwise; the text only changes when a card does.
+    private func runs(of text: String, language: String) -> [SentenceRun]? {
+        let limit = maxTokenisedWords
+        return runsCache.runs(of: text, language: language) {
+            SentenceTokens.runs(of: $0, language: $1, maxWords: limit)
+        }
+    }
+
+    /// The app's speech controller. Cards read it for speaking state; a new card stops it.
+    @ObservationIgnored var speech: SpeechController<CardSpeechID>?
+    /// The user's first language, read when the card decides which side a passage button reads.
+    @ObservationIgnored var firstLanguage: () -> String = { TargetLanguage.firstLanguage }
     var isWordCard: Bool { systemEntry != nil || aiState != .none }
 
+    /// Passage spans of this card, computed ahead of the passage button.
+    @ObservationIgnored let passageSpans: PassageSpansStore
+
+    /// Settings are read here only through the defaults, so tests and rendering aids can pass fixed
+    /// values instead of this machine's.
+    init(
+        compact: Bool = PanelConfig.compact,
+        firstLanguage: @escaping () -> String = { TargetLanguage.firstLanguage },
+        passageSpans: PassageSpansStore = PassageSpansStore(),
+        maxTokenisedWords: Int = SentenceTokens.maxWords
+    ) {
+        self.compact = compact
+        self.firstLanguage = firstLanguage
+        self.passageSpans = passageSpans
+        self.maxTokenisedWords = maxTokenisedWords
+        passageSpans.isCurrent = { [weak self] cardID, text in
+            guard let self else { return false }
+            return SentenceSpeech.acceptsTap(
+                cardID: cardID, text: text, currentCardID: self.context?.cardID, current: self.tokenisedSide
+            )
+        }
+    }
+
+    /// Starts computing the passage spans of the tokenised side in `accent` unless they are kept or
+    /// under way already; a card without a tokenised English side keeps none.
+    func preparePassageSpans(accent: EnglishAccent) {
+        guard let context else {
+            passageSpans.clear()
+            return
+        }
+        passageSpans.prepare(cardID: context.cardID, side: tokenisedSide, accent: accent)
+    }
+
+    /// The footer passage request of a translation card, or nil when the card offers none.
+    var passageRequest: CardSpeechRequest? {
+        guard !isWordCard, let context,
+              let choice = PassageSpeechPolicy.choice(
+                  sourceLanguage: context.sourceLanguage,
+                  targetLanguage: context.targetLanguage,
+                  firstLanguage: firstLanguage()
+              ) else { return nil }
+        return PassageSpeechPolicy.request(
+            cardID: context.cardID,
+            choice: choice,
+            source: context.source,
+            finishedTranslation: finishedTranslation
+        )
+    }
+
+    func stopCardSpeech() {
+        speech?.stop()
+        speechActions.invalidate()
+        passageSpans.clear()
+    }
+
     func beginCard(context: PanelRequestContext?) {
+        stopCardSpeech()
+        runsCache.clear()
+        startedPassageText = nil
         self.context = context
         instant = ""
         refined = ""
@@ -59,6 +166,10 @@ final class PanelModel {
         copyConfirmed = false
         copyFeedbackGeneration &+= 1
         resultActionError = nil
+        pronunciationGroups = nil
+        wordCaption = nil
+        finishedTranslation = nil
+        sentenceAutoReadFailed = false
     }
 
     func invalidateResultActions() {
@@ -109,14 +220,23 @@ final class PanelModel {
 @MainActor
 final class TranslatePanelController {
     let model = PanelModel()
+    let speech: SpeechController<CardSpeechID>?
     var onDismiss: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onResultEvent: ((ResultCardEvent) -> Void)?
+    var speechSelfTestFrames: SpeechSelfTestFrameRecorder?
 
     private var panel: NSPanel?
     private var hosting: NSHostingView<ResultCard>?
+    private let monitorsDismissal: Bool
     private var monitors: [Any] = []
     private var escTap: EscEventTap?
+
+    init(speech: SpeechController<CardSpeechID>? = nil, monitorsDismissal: Bool = true) {
+        self.speech = speech
+        self.monitorsDismissal = monitorsDismissal
+        model.speech = speech
+    }
 
     /// First show for a request: set the model fields, then call this.
     func present() {
@@ -125,7 +245,7 @@ final class TranslatePanelController {
         resize(anchorTop: false)
         positionNearCursor()
         panel.orderFrontRegardless()
-        installDismissMonitors()
+        if monitorsDismissal { installDismissMonitors() }
     }
 
     /// After mutating the model during streaming — resizes keeping the top edge fixed.
@@ -135,12 +255,16 @@ final class TranslatePanelController {
     func disarmDismissForDemo() { removeMonitors() }
 
     func dismiss() {
+        speech?.stop()
+        model.speechActions.invalidate()
         removeMonitors()
         panel?.orderOut(nil)
         onDismiss?()
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }
+
+    var windowForSpeechSelfTest: NSWindow? { panel }
 
     // MARK: - Panel
 
@@ -162,7 +286,8 @@ final class TranslatePanelController {
         let host = NSHostingView(rootView: ResultCard(
             model: model,
             onAction: { [weak self] action in self?.handleAction(action) },
-            onResultEvent: { [weak self] event in self?.onResultEvent?(event) }))
+            onResultEvent: { [weak self] event in self?.onResultEvent?(event) },
+            speechSelfTestFrames: speechSelfTestFrames))
         // REAL chrome at the window level: SwiftUI materials can only blend within the
         // window — over a clear panel they tint without blurring, fake frost. Tahoe gets Liquid Glass;
         // macOS 15 gets the literal Look Up material (popover, behind-window).
@@ -208,7 +333,7 @@ final class TranslatePanelController {
     private func resize(anchorTop: Bool) {
         guard let panel, let hosting else { return }
         hosting.layoutSubtreeIfNeeded()
-        var height = min(max(hosting.fittingSize.height, 56), 520) // cap; long content scrolls inside the card
+        var height = min(max(hosting.fittingSize.height, 56), ResultCardHeight.maximumPanel)
         let oldTop = panel.frame.maxY
         if anchorTop, let vf = screenForCursor()?.visibleFrame {
             // Grow only within the space BELOW the fixed top edge. The old clamp instead shifted the whole
@@ -306,44 +431,35 @@ final class TranslatePanelController {
 
 // MARK: - Card
 
+enum ResultCardHeight {
+    static let maximumPanel: CGFloat = 520
+    static let maximumScrollViewport: CGFloat = 440
+}
+
 private struct ResultCard: View {
     let model: PanelModel
     let onAction: (CardAction) -> Void
     let onResultEvent: (ResultCardEvent) -> Void
+    let speechSelfTestFrames: SpeechSelfTestFrameRecorder?
 
-    private var actionTitle: String? {
-        switch model.action {
-        case .openAccessibility: return String(localized: "Open Accessibility Settings")
-        case .openSettings: return String(localized: "Open Settings")
-        case .aiDictionary: return String(localized: "Explain with AI")
-        case .none: return nil
+    var body: some View {
+        if let speechSelfTestFrames {
+            card.recordSpeechSelfTestFrames(in: speechSelfTestFrames, cardID: model.context?.cardID)
+        } else {
+            card
         }
     }
 
-    private var hasResultActions: Bool {
-        model.context != nil && (model.copyText != nil || model.vocabularyDraft != nil)
-    }
-
-    var body: some View {
+    private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
             ScrollViewReader { proxy in
                 ScrollView {                          // only the CONTENT scrolls; footer stays pinned
-                    VStack(alignment: .leading, spacing: 8) {
-                        if model.isWordCard {
-                            WordPhraseCard(model: model)
-                        } else if model.structured, let analysis = model.analysis {
-                            SentenceCard(analysis: analysis)
-                        } else {
-                            plainBody
-                        }
-                    }
-                    .textSelection(.enabled)   // the WHOLE card is copyable, not a lucky subset
-                    .frame(width: 332, alignment: .leading)
+                    ResultCardContent(model: model, onResultEvent: onResultEvent)
                 }
                 .scrollIndicators(.never)   // no chunky legacy scroller in the card (Apple's Look Up popover
                                             // does the same); wheel/trackpad scrolling is unaffected
                 .frame(width: 332)
-                .frame(maxHeight: 440)
+                .frame(maxHeight: ResultCardHeight.maximumScrollViewport)
                 // A long system entry hides the appended AI section below the fold — bring it into view
                 // when the result lands so the user actually notices it arrived. Deferred one tick
                 // and NOT animated: an animated scroll racing the panel's own resize made the whole card
@@ -354,21 +470,60 @@ private struct ResultCard: View {
                     }
                 }
             }
-            footer                                    // provenance + spinner always visible
+            // provenance + spinner always visible
+            ResultCardFooter(model: model, onAction: onAction, onResultEvent: onResultEvent)
         }
         .padding(14)
         .frame(width: 360, alignment: .leading)
         // chrome (blur/glass + corner) now lives on the WINDOW (NSGlassEffectView / NSVisualEffectView) —
         // a SwiftUI material here can't sample behind the window and double-draws over the real one
     }
+}
 
-    /// Nothing has arrived yet → show the loader on the FIRST content line, not buried in the footer
-    /// (user feedback: a long sentence request looked like an empty box with a tiny corner spinner).
-    private var showsInlineLoader: Bool {
-        model.refining && model.refined.isEmpty && model.instant.isEmpty
+/// The scrolling part of the result card, separate so the rendering aids can draw it without a
+/// scroll view.
+struct ResultCardContent: View {
+    let model: PanelModel
+    let onResultEvent: (ResultCardEvent) -> Void
+
+    var body: some View {
+        let tokenised = model.isWordCard ? nil : model.tokenisedSide
+        let tokenisedTranslation = tokenised.flatMap { $0.side == .translation ? tokens($0) : nil }
+        VStack(alignment: .leading, spacing: 8) {
+            if model.isWordCard {
+                WordPhraseCard(model: model, onResultEvent: onResultEvent)
+            } else {
+                if let tokenised, tokenised.side == .source {
+                    tokens(tokenised)
+                }
+                if model.structured, let analysis = model.analysis {
+                    SentenceCard(analysis: analysis, translation: tokenisedTranslation)
+                } else {
+                    plainBody(translation: tokenisedTranslation)
+                }
+            }
+        }
+        .textSelection(.enabled)   // the WHOLE card is copyable, not a lucky subset
+        .frame(width: 332, alignment: .leading)
     }
 
-    @ViewBuilder private var plainBody: some View {
+    private func tokens(_ side: TokenisedSide) -> TokenisedTextView? {
+        guard let context = model.context else { return nil }
+        return TokenisedTextView(
+            side: side,
+            cardID: context.cardID,
+            style: side.side == .source ? .source : .translation,
+            speech: model.speech,
+            passageText: model.startedPassageText,
+            caption: model.wordCaption
+        ) { run in
+            onResultEvent(.tapWord(cardID: context.cardID, side: side.side, run: run))
+        }
+    }
+
+    private var showsInlineLoader: Bool { ResultCardFooter.showsInlineLoader(model) }
+
+    @ViewBuilder private func plainBody(translation: TokenisedTextView?) -> some View {
         if showsInlineLoader {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
@@ -377,13 +532,50 @@ private struct ResultCard: View {
                 }
             }
         } else if !model.refined.isEmpty {
-            Text(model.refined).font(.body).fixedSize(horizontal: false, vertical: true)
+            if let translation {
+                translation
+            } else {
+                Text(model.refined).font(.body).fixedSize(horizontal: false, vertical: true)
+            }
             if !model.instant.isEmpty {
                 Text(model.instant).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } else {
             Text(model.instant).font(.body).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// Provenance line, spinner, card action and the result buttons.
+struct ResultCardFooter: View {
+    let model: PanelModel
+    let onAction: (CardAction) -> Void
+    let onResultEvent: (ResultCardEvent) -> Void
+
+    /// Nothing has arrived yet → show the loader on the FIRST content line, not buried in the footer
+    /// (user feedback: a long sentence request looked like an empty box with a tiny corner spinner).
+    static func showsInlineLoader(_ model: PanelModel) -> Bool {
+        model.refining && model.refined.isEmpty && model.instant.isEmpty
+    }
+
+    private var actionTitle: String? {
+        switch model.action {
+        case .openAccessibility: return String(localized: "Open Accessibility Settings")
+        case .openSettings: return String(localized: "Open Settings")
+        case .aiDictionary: return String(localized: "Explain with AI")
+        case .none: return nil
+        }
+    }
+
+    /// The passage button's request, when a voice exists for its language.
+    private var passageRequest: CardSpeechRequest? {
+        guard let speech = model.speech, let request = model.passageRequest,
+              speech.canSpeak(language: request.language) else { return nil }
+        return request
+    }
+
+    private var hasResultActions: Bool {
+        model.context != nil && (model.copyText != nil || model.vocabularyDraft != nil || passageRequest != nil)
     }
 
     /// The card carries an actual RESULT (vs a message/error card whose guidance lives in the subtitle).
@@ -398,10 +590,10 @@ private struct ResultCard: View {
         !(model.compact && (hasResultContent || model.refining) && !model.essentialSubtitle)
     }
 
-    @ViewBuilder private var footer: some View {
+    var body: some View {
         // The footer spinner is redundant while the inline first-line loader is up; compact result cards
         // with nothing else to show get no footer row at all.
-        let footerSpinner = model.refining && !showsInlineLoader
+        let footerSpinner = model.refining && !Self.showsInlineLoader(model)
         if showSubtitle || model.resultActionError != nil || footerSpinner || actionTitle != nil || hasResultActions {
             HStack(spacing: 8) {
                 if let resultActionError = model.resultActionError {
@@ -421,6 +613,18 @@ private struct ResultCard: View {
                     let action = model.action
                     Button(actionTitle) { onAction(action) }
                         .controlSize(.small)
+                }
+                if let request = passageRequest {
+                    let readsSource = request.id == .passage(card: request.id.cardID, side: .source)
+                    SpeakerButton(
+                        isSpeaking: model.speech?.isSpeaking(request.id) ?? false,
+                        title: readsSource
+                            ? String(localized: "Listen to the Original")
+                            : String(localized: "Listen to the Translation")
+                    ) {
+                        onResultEvent(.toggleSpeech(request))
+                    }
+                    .recordSpeechSelfTestFrame(.passage)
                 }
                 if let context = model.context, model.copyText != nil {
                     Button {
@@ -465,15 +669,14 @@ private struct ResultCard: View {
 
 struct DictionaryCard: View {
     let entry: DictionaryEntry
+    /// Replaces the printed pronunciation on the result card; nil keeps the plain text.
+    var readings: HeadwordReadingsView?
     // Drop placeholder entries the model echoes from the schema (empty phrase+meaning rendered as a stray ":").
     private var idioms: [Idiom] { entry.idioms.filter { !$0.phrase.isEmpty || !$0.meaning.isEmpty } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if !entry.headword.isEmpty { Text(entry.headword).font(.title3).bold() }
-                if !entry.pronunciation.isEmpty { Text(entry.pronunciation).font(.callout).foregroundStyle(.secondary) }
-            }
+            HeadwordHeader(headword: entry.headword, pronunciation: entry.pronunciation, readings: readings)
             ForEach(Array(entry.senses.enumerated()), id: \.offset) { _, sense in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -513,11 +716,40 @@ struct DictionaryCard: View {
 
 // Word/phrase: macOS system section (instant/offline) on top, AI bilingual section below (loading→result/fail).
 // The system section is NEVER replaced by AI.
-private struct WordPhraseCard: View {
+struct WordPhraseCard: View {
     let model: PanelModel
+    let onResultEvent: (ResultCardEvent) -> Void
+
+    /// Reading rows for the header of the first visible section, or nil to keep its printed text.
+    /// Rows wait until the groups are known so the header does not change shape when they arrive.
+    private func readings(headword: String, printed: String) -> HeadwordReadingsView? {
+        guard let context = model.context, let groups = model.pronunciationGroups else { return nil }
+        let trimmed = headword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = trimmed.isEmpty ? context.source.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        guard let language = HeadwordReadings.language(
+            sourceLanguage: context.sourceLanguage, headword: spoken, groups: groups
+        ) else { return nil }
+        let rows = HeadwordReadings.rows(
+            language: language,
+            groups: groups,
+            printed: printed,
+            hasVoice: model.speech?.canSpeak(language: language) ?? false,
+            accents: HeadwordReadings.labelledAccents(in: model.speech?.voices ?? [])
+        )
+        guard !rows.isEmpty else { return nil }
+        return HeadwordReadingsView(
+            rows: rows, cardID: context.cardID, headword: spoken, language: language,
+            groups: groups, speech: model.speech
+        ) { request in
+            onResultEvent(.toggleSpeech(request))
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let sys = model.systemEntry { SystemDictionaryCard(entry: sys) }
+            if let sys = model.systemEntry {
+                SystemDictionaryCard(entry: sys, readings: readings(headword: sys.headword, printed: sys.pronunciation))
+            }
             if model.aiState != .none {
                 if model.systemEntry != nil { Divider() }
                 Group {
@@ -538,7 +770,12 @@ private struct WordPhraseCard: View {
                                 if model.systemEntry != nil, !model.compact {   // 简洁浮窗 hides the section label
                                     Text("AI dictionary\(model.aiProvenance)").font(.caption2).foregroundStyle(.tertiary)
                                 }
-                                DictionaryCard(entry: ai)
+                                DictionaryCard(
+                                    entry: ai,
+                                    readings: model.systemEntry == nil
+                                        ? readings(headword: ai.headword, printed: ai.pronunciation)
+                                        : nil
+                                )
                             }
                         }
                     case .none: EmptyView()
@@ -552,12 +789,11 @@ private struct WordPhraseCard: View {
 
 struct SystemDictionaryCard: View {
     let entry: SystemDictionary.Entry
+    /// Replaces the printed pronunciation on the result card; nil keeps the plain text.
+    var readings: HeadwordReadingsView?
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if !entry.headword.isEmpty { Text(entry.headword).font(.title3).bold() }
-                if !entry.pronunciation.isEmpty { Text(entry.pronunciation).font(.callout).foregroundStyle(.secondary) }
-            }
+            HeadwordHeader(headword: entry.headword, pronunciation: entry.pronunciation, readings: readings)
             if !entry.body.isEmpty {
                 Text(Self.styled(entry.body)).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
@@ -618,13 +854,31 @@ private func keyValue(_ key: String, _ detail: String) -> String {
     return parts[0] + scriptColon(for: parts[0] + parts[1]) + parts[1]
 }
 
+/// Which parts of a sentence analysis the card renders.
+enum SentenceCardContent {
+    /// The analysis prompt asks for every useful point, and the card body scrolls, so all of them are
+    /// shown. The bound only guards the layout against pathological model output.
+    static let maxGrammarPoints = 50
+
+    /// Every grammar point with a label or an explanation, in model order, up to `maxGrammarPoints`.
+    static func displayedGrammarPoints(_ points: [GrammarPoint]) -> [GrammarPoint] {
+        Array(points.filter { !$0.point.isEmpty || !$0.explanation.isEmpty }.prefix(maxGrammarPoints))
+    }
+}
+
 // 直译 was dropped on user request: the streamed stage-1 translation is already on screen, and the
 // literal variant arrived late (with the syntax JSON) only to occupy a near-duplicate line.
-private struct SentenceCard: View {
+struct SentenceCard: View {
     let analysis: SentenceAnalysis
+    /// Tappable words in place of the plain translation, when the translation is the foreign side.
+    var translation: TokenisedTextView?
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(analysis.refinedTranslation).font(.body).fixedSize(horizontal: false, vertical: true)
+            if let translation {
+                translation
+            } else {
+                Text(analysis.refinedTranslation).font(.body).fixedSize(horizontal: false, vertical: true)
+            }
             if !analysis.syntax.isEmpty {
                 Divider()
                 let s = analysis.syntax
@@ -632,7 +886,7 @@ private struct SentenceCard: View {
                     Text("S: \(s.subject)   V: \(s.predicate)\(s.objects.isEmpty ? "" : String(localized: "   O: ") + s.objects.joined(separator: ", "))")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                let points = s.grammarPoints.filter { !$0.point.isEmpty || !$0.explanation.isEmpty }.prefix(4)
+                let points = SentenceCardContent.displayedGrammarPoints(s.grammarPoints)
                 if !points.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {   // tight rows so the points read as one list
                         ForEach(Array(points.enumerated()), id: \.offset) { _, gp in

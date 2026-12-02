@@ -18,6 +18,10 @@ struct PanelResultPayload: Equatable, Sendable {
 enum ResultCardEvent: Equatable, Sendable {
     case copy(cardID: UUID)
     case setSaved(cardID: UUID, saved: Bool)
+    /// A speaker button: stop the request if it is speaking, otherwise speak it.
+    case toggleSpeech(CardSpeechRequest)
+    /// A word of the tokenised side: stop it if it is speaking, otherwise read it in context.
+    case tapWord(cardID: UUID, side: PassageSide, run: Int)
 }
 
 enum PanelResultActionOutcome: Equatable {
@@ -157,6 +161,7 @@ enum PanelResultActionPerformer {
         currentVocabularyDraft: VocabularyDraft?,
         vocabularyStore: VocabularyStore,
         pasteboard: NSPasteboard = .general,
+        snapshotContents: (NSPasteboard) -> PasteboardSnapshot? = { PasteboardSnapshot($0) },
         writeString: ((String, NSPasteboard) -> Bool)? = nil,
         restoreContents: ((NSPasteboard) -> Bool)? = nil
     ) throws -> PanelResultActionOutcome {
@@ -168,17 +173,17 @@ enum PanelResultActionPerformer {
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw PanelResultActionError.copyFailed
             }
-            guard let previousContents = PasteboardSnapshot(pasteboard) else {
-                throw PanelResultActionError.copyFailed
-            }
+            let previousContents = snapshotContents(pasteboard)
             pasteboard.clearContents()
             let didWrite = writeString?(text, pasteboard)
                 ?? pasteboard.setString(text, forType: .string)
             guard didWrite else {
-                let didRestore = restoreContents?(pasteboard)
-                    ?? previousContents.restore(to: pasteboard)
-                guard didRestore else {
-                    throw PanelResultActionError.clipboardRestoreFailed
+                if let previousContents {
+                    let didRestore = restoreContents?(pasteboard)
+                        ?? previousContents.restore(to: pasteboard)
+                    guard didRestore else {
+                        throw PanelResultActionError.clipboardRestoreFailed
+                    }
                 }
                 throw PanelResultActionError.copyFailed
             }
@@ -200,11 +205,15 @@ enum PanelResultActionPerformer {
                     languagePair: draft.languagePair
                 )
             )
+
+        case .toggleSpeech, .tapWord:
+            // Speech belongs to the speech controller, not to the clipboard and vocabulary actions.
+            return .ignored
         }
     }
 }
 
-private struct PasteboardSnapshot {
+struct PasteboardSnapshot {
     private struct Value {
         let type: NSPasteboard.PasteboardType
         let data: Data
@@ -213,8 +222,9 @@ private struct PasteboardSnapshot {
     private let items: [[Value]]
 
     init?(_ pasteboard: NSPasteboard) {
+        guard let pasteboardItems = pasteboard.pasteboardItems else { return nil }
         var captured: [[Value]] = []
-        for item in pasteboard.pasteboardItems ?? [] {
+        for item in pasteboardItems {
             var values: [Value] = []
             for type in item.types {
                 guard let data = item.data(forType: type) else {
@@ -247,6 +257,10 @@ extension ResultCardEvent {
     var cardID: UUID {
         switch self {
         case let .copy(cardID), let .setSaved(cardID, _):
+            return cardID
+        case let .toggleSpeech(request):
+            return request.id.cardID
+        case let .tapWord(cardID, _, _):
             return cardID
         }
     }

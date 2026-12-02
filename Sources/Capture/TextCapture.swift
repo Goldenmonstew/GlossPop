@@ -13,11 +13,15 @@ enum CaptureResult: Equatable {
 // AX-first selected-text capture (PLAN §5.1). Never touches the clipboard; never reads our own app.
 @MainActor
 enum TextCapture {
+    // Bound synchronous queries on the main thread when the focused app is unresponsive.
+    private static let messagingTimeout: Float = 1
+
     static func capture() -> CaptureResult {
         guard AXIsProcessTrusted() else { return .accessibilityDenied }
 
         let selfPID = ProcessInfo.processInfo.processIdentifier
         let systemWide = AXUIElementCreateSystemWide()
+        _ = AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
 
         var focused: CFTypeRef?
         let focusErr = AXUIElementCopyAttributeValue(
@@ -26,6 +30,7 @@ enum TextCapture {
         guard focusErr == .success, let ref = focused,
               CFGetTypeID(ref) == AXUIElementGetTypeID() else { return tier2Fallback() }
         let element = ref as! AXUIElement
+        _ = AXUIElementSetMessagingTimeout(element, messagingTimeout)
 
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success else { return .unreadable }

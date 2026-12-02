@@ -1,3 +1,4 @@
+import NaturalLanguage
 import XCTest
 @testable import GlossPop
 
@@ -24,6 +25,33 @@ final class InputClassifierTests: XCTestCase {
 
     func testCJKFullWidthQuestionIsSentence() {
         XCTAssertEqual(InputClassifier.classify("你今天过得怎么样？").kind, .sentence)
+    }
+
+    func testExpectedBehaviourScriptNeutralChineseIsNeverReportedAsTheOtherScript() {
+        for text in ChineseScriptEvidenceTests.scriptNeutral {
+            let simplifiedUser = InputClassifier.classify(text, first: "zh-Hans", second: "en")
+            XCTAssertEqual(simplifiedUser.sourceCode, "zh", text)
+            XCTAssertEqual(
+                TargetLanguage.resolve(source: simplifiedUser.source, first: "zh-Hans", second: "en"),
+                Locale.Language(identifier: "en"),
+                text
+            )
+            XCTAssertEqual(InputClassifier.classify(text, first: "zh-Hant", second: "en").sourceCode, "zh-TW", text)
+        }
+    }
+
+    func testExpectedBehaviourDecisiveChineseScriptOverridesTheUsersScript() {
+        XCTAssertEqual(InputClassifier.classify("學習", first: "zh-Hans", second: "en").sourceCode, "zh-TW")
+        XCTAssertEqual(
+            InputClassifier.classify("这个方案的可行性还有待进一步研究。", first: "zh-Hant", second: "en").sourceCode,
+            "zh"
+        )
+    }
+
+    func testExpectedBehaviourChineseConfidenceCombinesBothScripts() {
+        let hypotheses: [NLLanguage: Double] = [.traditionalChinese: 0.49, .simplifiedChinese: 0.45, .japanese: 0.06]
+        XCTAssertEqual(InputClassifier.confidence(of: .traditionalChinese, in: hypotheses), 0.94, accuracy: 1e-9)
+        XCTAssertEqual(InputClassifier.confidence(of: .japanese, in: hypotheses), 0.06, accuracy: 1e-9)
     }
 
     // S/V/O is hidden for paragraphs: one sentence is NOT multi, two or more IS.

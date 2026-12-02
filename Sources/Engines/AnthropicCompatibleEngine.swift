@@ -7,7 +7,7 @@ struct AnthropicCompatibleEngine: RefineEngine {
     let snapshot: BYOKSnapshot
     let session: URLSession
 
-    init(snapshot: BYOKSnapshot, session: URLSession = .shared) {
+    init(snapshot: BYOKSnapshot, session: URLSession = BYOKTransport.session) {
         self.snapshot = snapshot
         self.session = session
     }
@@ -29,7 +29,11 @@ struct AnthropicCompatibleEngine: RefineEngine {
                         customUser: engine.snapshot.customUser
                     )
                     let request = try engine.makeRequest(messages: messages, stream: true)
-                    let (bytes, response) = try await engine.session.bytes(for: request)
+                    let (bytes, response) = try await BYOKTransport.bytes(
+                        for: request,
+                        session: engine.session,
+                        redacting: [engine.snapshot.apiKey]
+                    )
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                         let detail = try await UpstreamErrorDetail.detail(
                             from: bytes,
@@ -139,7 +143,11 @@ extension AnthropicCompatibleEngine: StructuredRefineEngine {
         for _ in 0..<2 {
             try Task.checkCancellation()
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await BYOKTransport.data(
+                    for: request,
+                    session: session,
+                    redacting: [snapshot.apiKey]
+                )
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                 if (400..<500).contains(code) {
                     throw RefineError.http(

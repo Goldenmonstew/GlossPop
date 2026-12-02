@@ -7,7 +7,7 @@ struct OpenAICompatibleEngine: RefineEngine {
     let snapshot: BYOKSnapshot
     let session: URLSession
 
-    init(snapshot: BYOKSnapshot, session: URLSession = .shared) {
+    init(snapshot: BYOKSnapshot, session: URLSession = BYOKTransport.session) {
         self.snapshot = snapshot
         self.session = session
     }
@@ -18,7 +18,6 @@ struct OpenAICompatibleEngine: RefineEngine {
 
     func refine(source: String, draft: String, targetCode: String) -> AsyncThrowingStream<String, Error> {
         let snapshot = self.snapshot
-        let session = self.session
         // Cumulative snapshots → safe to drop intermediate frames if the UI can't keep up.
         return AsyncThrowingStream(String.self, bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
@@ -42,30 +41,17 @@ struct OpenAICompatibleEngine: RefineEngine {
                     var body: [String: Any] = [
                         "model": snapshot.model,
                         "stream": true,
-                        "max_tokens": 4096, // headroom for reasoning models + the translation
                         "messages": RefinePrompt.messages(source: source, draft: draft, targetCode: targetCode,
                                                           customSystem: snapshot.customSystem, customUser: snapshot.customUser),
                     ]
                     if snapshot.reasoningEffort != "default" { body["reasoning_effort"] = snapshot.reasoningEffort }
-                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-                    let (bytes, response) = try await session.bytes(for: request)
-                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        let detail = try await UpstreamErrorDetail.detail(
-                            from: bytes,
-                            apiKey: snapshot.apiKey
-                        )
-                        throw RefineError.http(
-                            statusCode: http.statusCode,
-                            host: snapshot.host,
-                            detail: detail
-                        )
-                    }
+                    let bytes = try await self.openStream(request, body: body, endpoint: url)
 
                     var accumulated = ""
                     streaming: for try await line in bytes.lines {
                         switch SSE.parse(line: line) {
-                        case .delta(let text): accumulated += text; continuation.yield(accumulated)
+                        case .delta(let text), .lengthLimit(let text):
+                            if !text.isEmpty { accumulated += text; continuation.yield(accumulated) }
                         case .done: break streaming
                         case .error(let message):
                             throw RefineError.message(
@@ -85,6 +71,39 @@ struct OpenAICompatibleEngine: RefineEngine {
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    private func openStream(
+        _ initialRequest: URLRequest,
+        body: [String: Any],
+        endpoint: URL
+    ) async throws -> URLSession.AsyncBytes {
+        var request = initialRequest
+        var tokenLimit = OpenAITokenLimit(endpoint: endpoint, model: snapshot.model)
+        while true {
+            try Task.checkCancellation()
+            request.httpBody = try tokenLimit.encode(body)
+            let (bytes, response) = try await BYOKTransport.bytes(
+                for: request,
+                session: session,
+                redacting: [snapshot.apiKey]
+            )
+            guard let http = response as? HTTPURLResponse else { return bytes }
+            if (200..<300).contains(http.statusCode) {
+                tokenLimit.rememberAcceptedParameter()
+                return bytes
+            }
+
+            let errorBody = try await UpstreamErrorDetail.boundedBody(from: bytes)
+            if tokenLimit.switchIfRejected(statusCode: http.statusCode, errorBody: errorBody) {
+                continue
+            }
+            throw RefineError.http(
+                statusCode: http.statusCode,
+                host: snapshot.host,
+                detail: errorBody.flatMap { UpstreamErrorDetail.detail(from: $0, apiKey: snapshot.apiKey) }
+            )
+        }
+    }
 }
 
 enum RefineError: LocalizedError {
@@ -93,6 +112,8 @@ enum RefineError: LocalizedError {
     case http(statusCode: Int, host: String, detail: String? = nil)
     case malformedStructuredResponse
     case emptyStructuredResult
+    /// The endpoint redirected to another origin; the redirect was not followed.
+    case redirectRefused(target: String)
 
     var errorDescription: String? {
         switch self {
@@ -105,6 +126,8 @@ enum RefineError: LocalizedError {
             return String(localized: "Couldn't parse the structured response")
         case .emptyStructuredResult:
             return String(localized: "Empty structured result")
+        case .redirectRefused(let target):
+            return String(localized: "The endpoint redirected to another address (\(target)). Nothing was sent there — enter that address in Settings if you trust it.")
         }
     }
 }

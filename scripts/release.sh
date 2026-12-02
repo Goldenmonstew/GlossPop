@@ -34,13 +34,40 @@ DMG="$DIST_DIR/$APP_NAME-$VERSION.dmg"
 DL_PREFIX="https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/v$VERSION/"
 
 # ---- preflight ----
-DEVELOPER_ID=$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)"/\1/')
+BUILD_VERSION="$(awk -F'"' '/CURRENT_PROJECT_VERSION:/{print $2; exit}' project.yml)"
+[ -n "$BUILD_VERSION" ] || { echo "✗ could not read CURRENT_PROJECT_VERSION from project.yml"; exit 1; }
+command -v xcodegen >/dev/null || { echo "✗ xcodegen not found — install it before releasing."; exit 1; }
+XCODE_BUILD="$(xcodebuild -version | awk '/^Build version /{print $3}')"
+MACOS_BUILD="$(sw_vers -buildVersion)"
+if [[ -z "$XCODE_BUILD" || -z "$MACOS_BUILD" ]]; then
+  echo "✗ could not read toolchain builds (Xcode: $XCODE_BUILD · macOS: $MACOS_BUILD)"
+  exit 1
+fi
+if [[ "${ALLOW_BETA_TOOLCHAIN:-}" != "1" && ( "$XCODE_BUILD" == *[[:lower:]] || "$MACOS_BUILD" == *[[:lower:]] ) ]]; then
+  echo "✗ beta toolchain (Xcode: $XCODE_BUILD · macOS: $MACOS_BUILD) — set ALLOW_BETA_TOOLCHAIN=1 to proceed."
+  exit 1
+fi
+# generate_appcast scans all of dist/, so check for leftover artefacts before notarisation.
+(
+  shopt -s nullglob dotglob
+  extra_entries=0
+  for candidate in "$DIST_DIR"/*; do
+    [[ "$candidate" == "$DIST_DIR/.DS_Store" ]] && continue
+    [[ -f "$candidate" && ( "$candidate" == "$DMG" || "$candidate" == "$DIST_DIR/appcast.xml" ) ]] && continue
+    printf "✗ move or remove before releasing (%s/ must hold only this version's DMG and appcast.xml): %q\n" "$DIST_DIR" "$candidate"
+    extra_entries=1
+  done
+  [[ "$extra_entries" == "0" ]]
+)
+DEVELOPER_ID="$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)"/\1/')"
 [ -n "$DEVELOPER_ID" ] || { echo "✗ No 'Developer ID Application' cert in keychain (Xcode ▸ Settings ▸ Accounts ▸ Manage Certificates)."; exit 1; }
 [ -f "$ASC_KEY_PATH" ] || { echo "✗ ASC API key not found at $ASC_KEY_PATH"; exit 1; }
 [ -x "$SPARKLE_BIN/generate_appcast" ] || { echo "✗ Sparkle tools missing — run a build first to resolve SPM."; exit 1; }
 echo "▶ signing as: $DEVELOPER_ID  ·  version: $VERSION"
 
 # ---- archive ----
+echo "▶ regenerate Xcode project"
+xcodegen generate
 echo "▶ archive"
 rm -rf "$ARCHIVE"
 xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
@@ -63,12 +90,27 @@ PLIST
 rm -rf "$EXPORT_DIR"
 xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT_DIR" \
   -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist"
+INFO_PLIST="$APP/Contents/Info.plist"
+if ! APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")" || [[ "$APP_VERSION" != "$VERSION" ]]; then
+  echo "✗ exported CFBundleShortVersionString: ${APP_VERSION:-<missing>} · expected MARKETING_VERSION: $VERSION"
+  exit 1
+fi
+if ! APP_BUILD_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST")" || [[ "$APP_BUILD_VERSION" != "$BUILD_VERSION" ]]; then
+  echo "✗ exported CFBundleVersion: ${APP_BUILD_VERSION:-<missing>} · expected CURRENT_PROJECT_VERSION: $BUILD_VERSION"
+  exit 1
+fi
+EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO_PLIST")"
+if ! APP_ARCHS="$(lipo -archs "$APP/Contents/MacOS/$EXECUTABLE")" ||
+   [[ " $APP_ARCHS " != *" arm64 "* || " $APP_ARCHS " != *" x86_64 "* ]]; then
+  echo "✗ exported executable architectures: ${APP_ARCHS:-<unavailable>} · expected both arm64 and x86_64"
+  exit 1
+fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 
 # ---- DMG ----
 echo "▶ build DMG"
 mkdir -p "$DIST_DIR"; rm -f "$DMG"
-STAGING=$(mktemp -d)
+STAGING="$(mktemp -d)"
 cp -R "$APP" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG"

@@ -3,8 +3,16 @@ import XCTest
 
 @MainActor
 final class HistoryStoreTests: XCTestCase {
-    override func setUp() { HistoryStore.clear() }
-    override func tearDown() { HistoryStore.clear(); HistoryStore.isEnabled = false }
+    nonisolated override func setUp() async throws {
+        await MainActor.run { HistoryStore.clear() }
+    }
+
+    nonisolated override func tearDown() async throws {
+        await MainActor.run {
+            HistoryStore.clear()
+            HistoryStore.isEnabled = false
+        }
+    }
 
     func testRecordDedupAndFloat() {
         HistoryStore.isEnabled = true

@@ -1,6 +1,6 @@
 PROJECT = GlossPop.xcodeproj
 SCHEME  = GlossPop
-DEST    = platform=macOS,arch=arm64
+DEST   ?= platform=macOS,arch=$(shell uname -m)
 
 # Debug signing: a Developer ID identity (auto-detected from the keychain) keeps the binary's
 # code-signing identity stable across rebuilds, so the Accessibility (TCC) grant sticks instead

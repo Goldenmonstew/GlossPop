@@ -9,7 +9,7 @@ enum BYOKClient {
         apiFormat: BYOKAPIFormat,
         apiKeyHeader: BYOKAPIKeyHeader,
         apiKey: String,
-        session: URLSession = .shared
+        session: URLSession = BYOKTransport.session
     ) async throws -> [String] {
         guard let url = BYOKConfig.modelsURL(base: baseURL, path: apiPath) else { throw RefineError.message(String(localized: "Invalid endpoint URL")) }
         var req = URLRequest(url: url)
@@ -24,7 +24,11 @@ enum BYOKClient {
             isLocal: BYOKConfig.isLocal(baseURL),
             to: &req
         )
-        let (data, resp) = try await session.data(for: req)
+        let (data, resp) = try await BYOKTransport.data(
+            for: req,
+            session: session,
+            redacting: [apiKey]
+        )
         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
         guard (200..<300).contains(code) else {
             throw RefineError.http(

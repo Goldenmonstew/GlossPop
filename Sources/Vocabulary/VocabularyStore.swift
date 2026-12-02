@@ -560,14 +560,30 @@ final class VocabularyStore {
         value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    static func applicationSupportDirectoryName(
+        bundleIdentifier: String?,
+        isProductionIdentity: Bool
+    ) -> String {
+        if isProductionIdentity { return "GlossPop" }
+        let namespace = Keychain.serviceName(
+            bundleIdentifier: bundleIdentifier,
+            isProductionIdentity: isProductionIdentity
+        )
+        return "GlossPop-\(namespace)"
+    }
+
     private static func defaultFileURL(fileManager: FileManager) -> URL {
         let base = fileManager.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
         ).first ?? URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let directory = applicationSupportDirectoryName(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            isProductionIdentity: AppIdentity.isCurrentOfficialBuild
+        )
         return base
-            .appendingPathComponent("GlossPop", isDirectory: true)
+            .appendingPathComponent(directory, isDirectory: true)
             .appendingPathComponent(filename)
     }
 }

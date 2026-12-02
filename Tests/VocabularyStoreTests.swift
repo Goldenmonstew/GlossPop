@@ -10,6 +10,49 @@ final class VocabularyStoreTests: XCTestCase {
         case moveFailed
     }
 
+    func testOfficialBuildKeepsExistingLibraryDirectory() {
+        XCTAssertEqual(
+            VocabularyStore.applicationSupportDirectoryName(
+                bundleIdentifier: AppIdentity.productionBundleIdentifier,
+                isProductionIdentity: true
+            ),
+            "GlossPop"
+        )
+    }
+
+    func testOtherBundleIdentifierUsesItsOwnLibraryDirectory() {
+        XCTAssertEqual(
+            VocabularyStore.applicationSupportDirectoryName(
+                bundleIdentifier: "com.wanruncong.glosspop.debug",
+                isProductionIdentity: false
+            ),
+            "GlossPop-com.wanruncong.glosspop.debug"
+        )
+    }
+
+    func testUnofficialBuildWithProductionBundleIdentifierUsesSeparateLibraryDirectory() {
+        XCTAssertEqual(
+            VocabularyStore.applicationSupportDirectoryName(
+                bundleIdentifier: AppIdentity.productionBundleIdentifier,
+                isProductionIdentity: false
+            ),
+            "GlossPop-com.wanruncong.glosspop.nonproduction"
+        )
+    }
+
+    func testMissingBundleIdentifierUsesUnidentifiedLibraryDirectory() {
+        let bundleIdentifiers: [String?] = [nil, ""]
+        for bundleIdentifier in bundleIdentifiers {
+            XCTAssertEqual(
+                VocabularyStore.applicationSupportDirectoryName(
+                    bundleIdentifier: bundleIdentifier,
+                    isProductionIdentity: false
+                ),
+                "GlossPop-com.wanruncong.glosspop.unidentified"
+            )
+        }
+    }
+
     func testCombinedEntryRoundTripsWithUnicodeAndSchemaVersion() throws {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }

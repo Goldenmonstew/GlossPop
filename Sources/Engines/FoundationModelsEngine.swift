@@ -22,7 +22,7 @@ struct FoundationModelsEngine: RefineEngine {
             }
             let task = Task {
                 do {
-                    let session = LanguageModelSession(instructions: RefinePrompt.system)
+                    let session = LanguageModelSession(instructions: RefinePrompt.system(draft: draft))
                     let prompt = RefinePrompt.user(source: source, draft: draft, targetCode: targetCode)
                     let response = try await session.respond(to: prompt)
                     continuation.yield(response.content)

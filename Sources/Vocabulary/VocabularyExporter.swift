@@ -19,13 +19,12 @@ enum VocabularyExporter {
         for format: VocabularyExportFormat,
         entries: [VocabularyEntry]
     ) throws -> Data {
-        let content = switch format {
+        switch format {
         case .csv:
-            csv(entries)
+            Data("\u{FEFF}\(csv(entries))".utf8)
         case .ankiTSV:
-            ankiTSV(entries)
+            Data(ankiTSV(entries).utf8)
         }
-        return Data(content.utf8)
     }
 
     private static let csvHeaders = [

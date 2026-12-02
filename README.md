@@ -21,7 +21,8 @@ The UI follows your system language — English, 简体中文, 繁體中文, 日
 Most swipe-translators are fragile (resident event taps that lag the system, clipboard pollution) and just dump a flat translation. GlossPop is **input-aware** and reliable:
 
 - 🧠 **It adapts to what you select.** A word or phrase → a full **dictionary** entry (pronunciation, part-of-speech senses, examples, synonyms, idioms). A sentence → **translation + analysis**: subject/predicate/object, grammar points, and notes on idioms or tricky terms — all explained in *your* language, not the source's. A whole paragraph keeps the translation and notes but skips the per-sentence breakdown. Plain phrases → a clean streamed translation.
-- 🔑 **Your model.** Translation runs on the LLM you choose — **bring your own key** to an OpenAI- or Anthropic-compatible endpoint (cloud, a relay, or a local **Ollama** / **LM Studio**), or use on-device **Apple Foundation Models** where available.
+- 🔑 **Your model.** Translation runs on the LLM you choose — **bring your own key** to an OpenAI- or Anthropic-compatible endpoint (cloud, a relay, or a local **Ollama** / **LM Studio**), or use on-device **Apple Foundation Models** where available. Sentences can also be translated **entirely on your Mac**, instantly, before or instead of the model.
+- 🔊 **It reads aloud.** British and American pronunciations for words, whole sentences from the card, and any word in a sentence with a tap — offline, with the voices already on your Mac.
 - 🔒 **Zero side-effects.** Accessibility-first capture — no resident `CGEventTap`, the clipboard is never touched by default, focus never leaves your app. A provenance badge tells you exactly where your text went.
 
 <p align="center">
@@ -46,7 +47,29 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 
 - Use the result card actions to **copy the result** or save a word or phrase to your vocabulary.
 - Open **Vocabulary** from the menu bar to search saved entries, filter them by language pair, and remove individual entries or clear the library.
-- Export the whole library as CSV or as Anki-compatible UTF-8 text. CSV is intended for external use, not as a lossless backup, and GlossPop cannot currently import it.
+- Export the whole library as CSV or as Anki-compatible UTF-8 text. The CSV uses UTF-8 with a byte-order mark so spreadsheet apps open it correctly. CSV is intended for external use, not as a lossless backup, and GlossPop cannot currently import it.
+
+## Pronunciation (v1.3)
+
+- **Word cards** show the British and American transcriptions with a speaker button for each. Words that change pronunciation with their part of speech (*record*, *present*, *content*…) list every reading separately. Transcriptions come from the macOS system dictionary.
+- **Sentence cards** read the foreign-language side aloud from the footer speaker and highlight each word as it is spoken. Tap any word to hear it on its own (for text of up to 240 words). English words with more than one reading are pronounced according to their role in the sentence wherever the context settles it.
+- Settings ▸ *Pronunciation* chooses the English accent and the speaking speed, and can read words or sentences aloud automatically.
+- Speech uses the voices already installed on your Mac, so it works offline and for any language that has a system voice. Better-sounding voices can be downloaded in System Settings.
+
+## Translate sentences without a cloud model (v1.3)
+
+Settings ▸ *Translation model* ▸ **Sentence translation** decides who translates a sentence:
+
+- **Instant first** (default) — an on-device translation appears at once, then your model's translation replaces it and adds the analysis.
+- **Model only** — sentences go straight to your model, as before.
+- **Offline only** — sentences are translated on your Mac and never sent anywhere.
+
+**Instant engine** chooses the on-device translator:
+
+- **macOS** — Apple's built-in translation (macOS 26 or later). Download the languages you need in System Settings ▸ General ▸ Language & Region ▸ Translation Languages.
+- **Local model** — a small translation model run through [llama.cpp](https://github.com/ggml-org/llama.cpp), noticeably better with idioms. Install llama.cpp (`brew install llama.cpp`), download [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) in GGUF format (about 1.1 GB; see its model card for the licence), and choose the file in Settings. GlossPop starts `llama-server` only when a sentence needs it, lets it unload the model after ten idle minutes, and stops it when you quit. It uses about 1.5 GB of memory while loaded and translates a sentence in about a second on Apple silicon. It covers 30-odd languages and needs no language downloads.
+
+Sentence analysis (subject/predicate/object, grammar points) still needs a general model; on-device translation gives the translation only.
 
 ## Bring your own model (BYOK)
 
@@ -57,15 +80,16 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 Settings ▸ *Translation model*:
 
 1. **Provider / Endpoint** — choose an OpenAI or Anthropic Messages provider, or configure a custom relay/local endpoint. Alibaba Cloud Model Studio has separate built-in **OpenAI-compatible** and **Anthropic-compatible** presets; to use a workspace-specific API Host, select **Custom / relay** and enter that host with the matching API format and path.
-2. **API key** — stored in your macOS **Keychain**, never anywhere else. Custom relays support Bearer, `x-api-key`, or no authentication; provider-specific OAuth and request-signing schemes are not supported. **Automatic** uses Bearer for OpenAI, `x-api-key` for Anthropic, and no API key for localhost.
+2. **API key** — stored in your macOS **Keychain**, never anywhere else, separately for each endpoint (scheme, host and port, so `http://` and `https://` on the same host never share a key): a key is only ever sent to the endpoint it was entered for, and switching provider shows that provider's own key. Custom relays support Bearer, `x-api-key`, or no authentication; provider-specific OAuth and request-signing schemes are not supported. **Automatic** uses Bearer for OpenAI, `x-api-key` for Anthropic, and no API key for localhost.
 3. **Model** — type its ID, or fetch the list when the endpoint exposes `/v1/models`. Alibaba Cloud Model Studio's Anthropic endpoint does not provide a model list, so enter its model ID manually. **Check compatibility** uses GlossPop's built-in sample text and prompts to exercise the real streamed-translation, AI-dictionary and sentence-analysis paths, check output language, and report each stage's latency. Custom prompts are neither sent nor assessed.
-4. Changes apply immediately — the first check on a new cloud host sends only the disclosed built-in sample text and prompts, and doubles as your one-time consent for future selected text.
+4. Changes apply immediately — the first check on a new cloud host sends only the disclosed built-in sample text and prompts, and doubles as your one-time consent for future selected text. Every confirmed host is remembered, so switching back to one needs no new check. Until a host is confirmed, none of your selected text is sent to it; fetching the model list contacts the endpoint with the API key entered for it and sends no text.
 
 When the endpoint is a cloud/relay host, the panel's footer is badged **“cloud”** so you always know your text left the machine; loopback (`localhost`) is badged **“on-device”**. The UI is localised into English, 简体中文, 繁體中文, 日本語, 한국어, Français, Deutsch, Español and Русский, following your system language.
 
 ## Privacy
 
-- **Zero clipboard by default**, and the word/phrase path can run fully offline (macOS system dictionary). Nothing is ever sent to a cloud host until you configure one and confirm it once via **Check compatibility**; that check reads no selection, clipboard, history or vocabulary, sends only its disclosed built-in sample text and prompts, and never sends or assesses your custom prompts.
+- **Zero clipboard by default**, and the word/phrase path can run fully offline (macOS system dictionary). None of your selected text is ever sent to a cloud host until you configure one and confirm it once via **Check compatibility**; that check reads no selection, clipboard, history or vocabulary, sends only its disclosed built-in sample text and prompts, and never sends or assesses your custom prompts. Fetching the model list contacts the endpoint with the API key entered for that endpoint and sends no text. If an endpoint redirects to a different address (another host, port or scheme), GlossPop refuses to follow it, so neither your key nor your text reaches that address.
+- **On-device features stay on your Mac.** Pronunciation, the macOS instant engine and the local translation model send nothing over the network. The local model's `llama-server` listens on the loopback interface only and is protected by a random key created for each launch. GlossPop never downloads a model or llama.cpp for you.
 - The optional Tier-2 “synthetic copy” fallback (for apps that don't expose selection, e.g. Safari/Electron) is **off by default**; when on, it restores your clipboard immediately.
 - By default, your selection isn't stored or logged. If you enable **Translation History**, selections and their available results are kept locally in plain text; explicitly saving a word or phrase also stores that selected term and its dictionary results in the local vocabulary.
 - Active vocabulary entries are kept locally in plain text and can be deleted individually, cleared together, or exported at any time. If GlossPop preserves a damaged vocabulary file during recovery, it shows the backup location so you can review or delete it in Finder.

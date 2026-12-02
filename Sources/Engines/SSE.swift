@@ -3,6 +3,7 @@ import Foundation
 // One parsed Server-Sent-Events frame from an OpenAI-compatible stream.
 enum SSEFrame: Equatable {
     case delta(String)   // incremental text to append
+    case lengthLimit(String)
     case done            // [DONE] sentinel
     case error(String)   // an error frame inside a 200 stream (common with 中转 relays)
     case ignore          // keep-alive / comment / unparseable / empty delta
@@ -21,8 +22,11 @@ enum SSE {
             return .error((err["message"] as? String) ?? "upstream error")
         }
         guard let first = (json["choices"] as? [[String: Any]])?.first else { return .ignore }
-        if let delta = (first["delta"] as? [String: Any])?["content"] as? String, !delta.isEmpty { return .delta(delta) }
-        if let message = (first["message"] as? [String: Any])?["content"] as? String, !message.isEmpty { return .delta(message) }
+        let delta = (first["delta"] as? [String: Any])?["content"] as? String
+        let message = (first["message"] as? [String: Any])?["content"] as? String
+        let text = delta.flatMap { $0.isEmpty ? nil : $0 } ?? message ?? ""
+        if first["finish_reason"] as? String == "length" { return .lengthLimit(text) }
+        if !text.isEmpty { return .delta(text) }
         return .ignore
     }
 }

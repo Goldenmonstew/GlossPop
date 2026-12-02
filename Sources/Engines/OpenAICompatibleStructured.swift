@@ -22,24 +22,33 @@ extension OpenAICompatibleEngine: StructuredRefineEngine {
         var body: [String: Any] = [
             "model": snapshot.model,
             "stream": false,
-            "max_tokens": 4096,
             "messages": [
                 ["role": "system", "content": StructuredPrompt.system],
                 ["role": "user", "content": StructuredPrompt.user(kind: kind, source: source, firstLanguage: firstLanguage, secondLanguage: secondLanguage)],
             ],
         ]
         if snapshot.reasoningEffort != "default" { body["reasoning_effort"] = snapshot.reasoningEffort }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        // One retry: a malformed-JSON / empty / 5xx / network response is usually non-deterministic and
-        // clears on a resample (eval saw some models fail JSON ~10% of the time). A 4xx is deterministic —
-        // propagate it without retrying.
+        // Malformed JSON, empty results, server and network failures share one retry.
+        // A token-limit rejection has its own retry to resend the same request with the other field.
+        var tokenLimit = OpenAITokenLimit(endpoint: url, model: snapshot.model)
         var lastError: any Error = RefineError.malformedStructuredResponse
-        for _ in 0..<2 {
+        var remainingAttempts = 2
+        while remainingAttempts > 0 {
             try Task.checkCancellation()
+            request.httpBody = try tokenLimit.encode(body)
+            remainingAttempts -= 1
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await BYOKTransport.data(
+                    for: request,
+                    session: session,
+                    redacting: [snapshot.apiKey]
+                )
                 let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                if tokenLimit.switchIfRejected(statusCode: code, errorBody: data) {
+                    remainingAttempts += 1
+                    continue
+                }
                 if (400..<500).contains(code) {
                     throw RefineError.http(
                         statusCode: code,
@@ -55,6 +64,7 @@ extension OpenAICompatibleEngine: StructuredRefineEngine {
                     )
                     continue
                 }
+                tokenLimit.rememberAcceptedParameter()
                 guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let choices = json["choices"] as? [[String: Any]],
                       let content = (choices.first?["message"] as? [String: Any])?["content"] as? String,

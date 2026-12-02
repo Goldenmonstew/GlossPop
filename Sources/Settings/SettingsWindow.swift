@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SettingsAssessmentDemo: String, CaseIterable {
     case running = "--demo-settings-assessment-running"
@@ -10,6 +11,7 @@ enum SettingsAssessmentDemo: String, CaseIterable {
     case anthropic = "--demo-settings-anthropic"
     case anthropicRelay = "--demo-settings-anthropic-relay"
     case anthropicWorkspace = "--demo-settings-anthropic-workspace"
+    case localModel = "--demo-settings-local-model"
 
     init?(arguments: [String]) {
         guard let match = Self.allCases.first(where: { arguments.contains($0.rawValue) }) else {
@@ -25,7 +27,7 @@ enum SettingsAssessmentDemo: String, CaseIterable {
     var report: ModelCapabilityReport? {
         let passed = ModelCapabilityCheck(latency: .milliseconds(1_200), outcome: .passed)
         switch self {
-        case .running:
+        case .running, .localModel:
             return nil
         case .compatible, .anthropic, .anthropicRelay, .anthropicWorkspace:
             return ModelCapabilityReport(
@@ -93,6 +95,9 @@ private struct SettingsSeed {
     let apiKeyHeader: BYOKAPIKeyHeader
     let reasoningEffort: String
     let dictMode: DictionaryMode
+    let sentenceTranslationMode: SentenceTranslationMode
+    let instantSentenceEngine: InstantSentenceEngine
+    let localTranslation: LocalTranslationSettings
     let sentenceEnabled: Bool
     let customPromptEnabled: Bool
     let customSystemPrompt: String
@@ -100,6 +105,10 @@ private struct SettingsSeed {
     let syntheticCopy: Bool
     let firstLang: String
     let secondLang: String
+    let speechAccent: EnglishAccent
+    let speechRate: SpeechRatePreset
+    let autoPlayWord: Bool
+    let autoReadSentence: Bool
     let launchAtLogin: Bool
     let historyEnabled: Bool
     let compactPanel: Bool
@@ -107,6 +116,7 @@ private struct SettingsSeed {
     let assessmentReport: ModelCapabilityReport?
     let assessmentProgress: ModelCapabilityStage?
     let scrollsToAssessment: Bool
+    let isLocalModelDemo: Bool
 
     static func live() -> SettingsSeed {
         let preset = ProviderCatalog.match(
@@ -126,6 +136,11 @@ private struct SettingsSeed {
             apiKeyHeader: BYOKConfig.apiKeyHeader,
             reasoningEffort: BYOKConfig.reasoningEffort,
             dictMode: DictionaryConfig.mode,
+            sentenceTranslationMode: SentenceTranslationConfig.mode,
+            instantSentenceEngine: LocalTranslationSettings.engine(
+                defaults: .standard, supportsSystemTranslation: AppleSentenceTranslator.isSupported
+            ),
+            localTranslation: LocalTranslationSettings.load(defaults: .standard),
             sentenceEnabled: BYOKConfig.sentenceAnalysisEnabled,
             customPromptEnabled: BYOKConfig.customPromptEnabled,
             customSystemPrompt: BYOKConfig.customSystemPrompt,
@@ -133,13 +148,18 @@ private struct SettingsSeed {
             syntheticCopy: CaptureConfig.syntheticCopyEnabled,
             firstLang: TargetLanguage.firstLanguage,
             secondLang: TargetLanguage.secondLanguage,
+            speechAccent: SpeechConfig.accent,
+            speechRate: SpeechConfig.rate,
+            autoPlayWord: SpeechConfig.autoPlayWord,
+            autoReadSentence: SpeechConfig.autoReadSentence,
             launchAtLogin: LoginItem.isActive,
             historyEnabled: HistoryStore.isEnabled,
             compactPanel: PanelConfig.compact,
             hotKeyDisplay: HotKeyConfig.displayString,
             assessmentReport: nil,
             assessmentProgress: nil,
-            scrollsToAssessment: false
+            scrollsToAssessment: false,
+            isLocalModelDemo: false
         )
     }
 
@@ -148,6 +168,7 @@ private struct SettingsSeed {
         let isAnthropicWorkspace = demo == .anthropicWorkspace
         let isCustomAnthropic = isAnthropicRelay || isAnthropicWorkspace
         let isAnthropic = demo == .anthropic || isCustomAnthropic
+        let isLocalModel = demo == .localModel
         return SettingsSeed(
             isDemo: true,
             provider: isCustomAnthropic ? "custom" : isAnthropic ? "dashscope-anthropic" : "custom",
@@ -167,6 +188,11 @@ private struct SettingsSeed {
             apiKeyHeader: isAnthropicRelay ? .authorizationBearer : .automatic,
             reasoningEffort: "low",
             dictMode: .offlinePlusAI,
+            sentenceTranslationMode: .instantFirst,
+            instantSentenceEngine: isLocalModel || !AppleSentenceTranslator.isSupported ? .localModel : .macOS,
+            localTranslation: isLocalModel ? LocalTranslationSettings(
+                modelPath: "Hy-MT2-1.8B-Q4_K_M.gguf", serverPath: LocalTranslationSettings.automaticServerPaths.first
+            ) : LocalTranslationSettings(),
             sentenceEnabled: true,
             customPromptEnabled: false,
             customSystemPrompt: "",
@@ -174,13 +200,18 @@ private struct SettingsSeed {
             syntheticCopy: false,
             firstLang: "zh-Hans",
             secondLang: "en",
+            speechAccent: .american,
+            speechRate: .normal,
+            autoPlayWord: false,
+            autoReadSentence: false,
             launchAtLogin: true,
             historyEnabled: false,
             compactPanel: true,
             hotKeyDisplay: "⌃⌘T",
             assessmentReport: demo.report,
             assessmentProgress: demo.progress,
-            scrollsToAssessment: !isCustomAnthropic
+            scrollsToAssessment: !isLocalModel && !isCustomAnthropic,
+            isLocalModelDemo: isLocalModel
         )
     }
 }
@@ -192,8 +223,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var host: NSHostingController<SettingsView>?
 
-    func show(demo: SettingsAssessmentDemo? = nil) {
+    func show(
+        demo: SettingsAssessmentDemo? = nil, onSnapshot: (@MainActor (Data) -> Void)? = nil
+    ) {
         let seed = demo.map(SettingsSeed.demo) ?? SettingsSeed.live()
+        let onSnapshotReady: (@MainActor () -> Void)?
+        if let onSnapshot {
+            onSnapshotReady = { [weak self] in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    guard let png = self.snapshotPNG() else { return }
+                    onSnapshot(png)
+                }
+            }
+        } else {
+            onSnapshotReady = nil
+        }
         // Become a regular app while Settings is open so the window reliably comes to the front
         // (an .accessory app can't bring a window forward dependably). The app returns to accessory
         // only after every user window has closed.
@@ -203,7 +248,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             NSApp.setActivationPolicy(.regular)
         }
         if window == nil {
-            let h = NSHostingController(rootView: SettingsView(seed: seed))
+            let h = NSHostingController(rootView: SettingsView(seed: seed, onSnapshotReady: onSnapshotReady))
             let w = NSWindow(contentViewController: h)
             w.title = String(localized: "GlossPop Settings")
             w.styleMask = [.titled, .closable, .miniaturizable]   // System Settings allows ⌘M too
@@ -231,12 +276,21 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             // view type keeps SwiftUI @State alive (structural identity), so the old "reload" was a no-op
             // — recreate the hosting controller to genuinely reset the @State.
             // Already-visible window: just bring it forward — do NOT wipe unsaved edits.
-            let h = NSHostingController(rootView: SettingsView(seed: seed))
+            let h = NSHostingController(rootView: SettingsView(seed: seed, onSnapshotReady: onSnapshotReady))
             window?.contentViewController = h
             host = h
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func snapshotPNG() -> Data? {
+        guard let window, window.isVisible, let content = window.contentView else { return nil }
+        content.layoutSubtreeIfNeeded()
+        let bounds = content.bounds
+        guard !bounds.isEmpty, let bitmap = content.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        content.cacheDisplay(in: bounds, to: bitmap)
+        return bitmap.representation(using: .png, properties: [:])
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -252,10 +306,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 private struct SettingsView: View {
     private let isDemo: Bool
     private let scrollsToAssessment: Bool
+    private let isLocalModelDemo: Bool
+    private let onSnapshotReady: (@MainActor () -> Void)?
     @State private var provider: String
     @State private var baseURL: String
     @State private var model: String
-    @State private var apiKey: String
+    @State private var keyField: BYOKKeyField   // API key text, bound to the endpoint it was entered for
     @State private var models: [String]
     @State private var fetchingModels: Bool
     @State private var assessing: Bool
@@ -268,6 +324,9 @@ private struct SettingsView: View {
     @State private var apiKeyHeader: BYOKAPIKeyHeader
     @State private var reasoningEffort: String
     @State private var dictMode: DictionaryMode
+    @State private var sentenceTranslationMode: SentenceTranslationMode
+    @State private var instantSentenceEngine: InstantSentenceEngine
+    @State private var localTranslation: LocalTranslationSettings
     @State private var sentenceEnabled: Bool
     @State private var customPromptEnabled: Bool
     @State private var customSystemPrompt: String
@@ -275,6 +334,10 @@ private struct SettingsView: View {
     @State private var syntheticCopy: Bool
     @State private var firstLang: String
     @State private var secondLang: String
+    @State private var speechAccent: EnglishAccent
+    @State private var speechRate: SpeechRatePreset
+    @State private var autoPlayWord: Bool
+    @State private var autoReadSentence: Bool
     @State private var launchAtLogin: Bool
     @State private var historyEnabled: Bool
     @State private var compactPanel: Bool
@@ -289,13 +352,15 @@ private struct SettingsView: View {
     private enum Field: Hashable { case base, path, key, model, sysPrompt, userPrompt }
     @FocusState private var focusedField: Field?
 
-    init(seed: SettingsSeed) {
+    init(seed: SettingsSeed, onSnapshotReady: (@MainActor () -> Void)?) {
         isDemo = seed.isDemo
         scrollsToAssessment = seed.scrollsToAssessment
+        isLocalModelDemo = seed.isLocalModelDemo
+        self.onSnapshotReady = onSnapshotReady
         _provider = State(initialValue: seed.provider)
         _baseURL = State(initialValue: seed.baseURL)
         _model = State(initialValue: seed.model)
-        _apiKey = State(initialValue: seed.apiKey)
+        _keyField = State(initialValue: BYOKKeyField(endpoint: seed.baseURL, loaded: seed.apiKey))
         _models = State(initialValue: [])
         _fetchingModels = State(initialValue: false)
         _assessing = State(initialValue: seed.assessmentProgress != nil)
@@ -308,6 +373,9 @@ private struct SettingsView: View {
         _apiKeyHeader = State(initialValue: seed.apiKeyHeader)
         _reasoningEffort = State(initialValue: seed.reasoningEffort)
         _dictMode = State(initialValue: seed.dictMode)
+        _sentenceTranslationMode = State(initialValue: seed.sentenceTranslationMode)
+        _instantSentenceEngine = State(initialValue: seed.instantSentenceEngine)
+        _localTranslation = State(initialValue: seed.localTranslation)
         _sentenceEnabled = State(initialValue: seed.sentenceEnabled)
         _customPromptEnabled = State(initialValue: seed.customPromptEnabled)
         _customSystemPrompt = State(initialValue: seed.customSystemPrompt)
@@ -315,6 +383,10 @@ private struct SettingsView: View {
         _syntheticCopy = State(initialValue: seed.syntheticCopy)
         _firstLang = State(initialValue: seed.firstLang)
         _secondLang = State(initialValue: seed.secondLang)
+        _speechAccent = State(initialValue: seed.speechAccent)
+        _speechRate = State(initialValue: seed.speechRate)
+        _autoPlayWord = State(initialValue: seed.autoPlayWord)
+        _autoReadSentence = State(initialValue: seed.autoReadSentence)
         _launchAtLogin = State(initialValue: seed.launchAtLogin)
         _historyEnabled = State(initialValue: seed.historyEnabled)
         _compactPanel = State(initialValue: seed.compactPanel)
@@ -334,7 +406,8 @@ private struct SettingsView: View {
         ProviderCatalog.supportsModelDiscovery(base: trimmedBase, path: trimmedPath, format: apiFormat)
     }
     private var trimmedBase: String { baseURL.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var trimmedKey: String { apiKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Identity of the endpoint currently in the form; the key field always belongs to it.
+    private var formEndpointIdentity: String? { BYOKConfig.endpointIdentity(trimmedBase) }
     private var trimmedModel: String { model.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedPath: String {
         let p = apiPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -347,13 +420,13 @@ private struct SettingsView: View {
     private var isBusy: Bool { fetchingModels || assessing }
 
     private var endpointKey: String {
-        "\(baseURL)\u{1}\(apiPath)\u{1}\(apiKey)\u{1}\(apiFormat.rawValue)\u{1}\(apiKeyHeader.rawValue)"
+        "\(baseURL)\u{1}\(apiPath)\u{1}\(keyField.text)\u{1}\(apiFormat.rawValue)\u{1}\(apiKeyHeader.rawValue)"
     }
     private var assessmentKey: String {
         [
             baseURL,
             apiPath,
-            apiKey,
+            keyField.text,
             apiFormat.rawValue,
             apiKeyHeader.rawValue,
             model,
@@ -371,20 +444,29 @@ private struct SettingsView: View {
                 modelSection
                 systemDictSection
                 outputSection
+                pronunciationSection
                 advancedSection
                 captureSection
             }
             .formStyle(.grouped)
             .frame(width: 480, height: 760)   // pin so the flexible-height Form doesn't collapse the window
+            .coordinateSpace(.named("settings-viewport"))
             .allowsHitTesting(!isDemo)
             .onAppear {
                 if isDemo {
-                    guard scrollsToAssessment else { return }
+                    guard isLocalModelDemo || scrollsToAssessment || onSnapshotReady != nil else { return }
                     DispatchQueue.main.async {
-                        proxy.scrollTo(
-                            "model-assessment",
-                            anchor: UnitPoint(x: 0.5, y: 0.38)
-                        )
+                        if isLocalModelDemo {
+                            proxy.scrollTo("instant-engine", anchor: .top)
+                        } else if onSnapshotReady != nil {
+                            // A nil anchor keeps the current offset when the entire row is visible.
+                            proxy.scrollTo("sentence-translation")
+                        } else {
+                            if scrollsToAssessment {
+                                proxy.scrollTo("model-assessment", anchor: UnitPoint(x: 0.5, y: 0.38))
+                            }
+                            onSnapshotReady?()
+                        }
                     }
                     return
                 }
@@ -425,6 +507,9 @@ private struct SettingsView: View {
                 models = []
                 status = nil
             } // endpoint/key changed → stale model list
+            .onChange(of: formEndpointIdentity) {
+                if !isDemo { rescopeKeyField() }
+            }
             .onChange(of: assessmentKey) {
                 guard !isDemo else { return }
                 assessmentReport = nil
@@ -444,6 +529,15 @@ private struct SettingsView: View {
                 if !isDemo { commitText() }
             }
             .onChange(of: dictMode) { if !isDemo { DictionaryConfig.mode = dictMode } }
+            .onChange(of: sentenceTranslationMode) {
+                saveLocalTranslationSetting { SentenceTranslationConfig.mode = sentenceTranslationMode }
+            }
+            .onChange(of: instantSentenceEngine) {
+                saveLocalTranslationSetting { LocalTranslationSettings.setEngine(instantSentenceEngine, defaults: .standard) }
+            }
+            .onChange(of: localTranslation) {
+                saveLocalTranslationSetting { localTranslation.save(defaults: .standard) }
+            }
             .onChange(of: sentenceEnabled) {
                 if !isDemo { BYOKConfig.sentenceAnalysisEnabled = sentenceEnabled }
             }
@@ -455,6 +549,18 @@ private struct SettingsView: View {
             }
             .onChange(of: firstLang) { if !isDemo { applyLanguages() } }
             .onChange(of: secondLang) { if !isDemo { applyLanguages() } }
+            .onChange(of: speechAccent) {
+                if !isDemo { SpeechConfig.accent = speechAccent }
+            }
+            .onChange(of: speechRate) {
+                if !isDemo { SpeechConfig.rate = speechRate }
+            }
+            .onChange(of: autoPlayWord) {
+                if !isDemo { SpeechConfig.autoPlayWord = autoPlayWord }
+            }
+            .onChange(of: autoReadSentence) {
+                if !isDemo { SpeechConfig.autoReadSentence = autoReadSentence }
+            }
             .onChange(of: launchAtLogin) {
                 guard !isDemo else { return }
                 if launchAtLogin == LoginItem.isActive {   // already in sync (our own programmatic write) → no loop
@@ -525,6 +631,23 @@ private struct SettingsView: View {
 
     @ViewBuilder private var modelSection: some View {
         Section("Translation model") {
+            sentenceTranslationPicker
+            if sentenceTranslationMode.showsInstantEngineSettings {
+                Picker("Instant engine", selection: $instantSentenceEngine) {
+                    ForEach(InstantSentenceEngine.choices(supportsSystemTranslation: AppleSentenceTranslator.isSupported),
+                            id: \.self) { engine in
+                        Text(engine.label).tag(engine)
+                    }
+                }
+                .id("instant-engine")
+                if instantSentenceEngine == .localModel {
+                    localTranslationRows
+                } else {
+                    Text("macOS translates locally and sends no text. Download languages in System Settings.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             Picker("Provider", selection: $provider) {
                 Section("International") {
                     ForEach(ProviderCatalog.presets.filter { $0.region == .global }) { Text($0.name).tag($0.id) }
@@ -561,8 +684,14 @@ private struct SettingsView: View {
                     Text("Anthropic-compatible").foregroundStyle(.secondary)
                 }
             }
+            if let cleartextWarning {
+                Label(cleartextWarning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if provider == "custom" || !isLocalProvider {
-                SecureField("API key", text: $apiKey, prompt: Text("Stored only in your local Keychain")).focused($focusedField, equals: .key).onSubmit { commitText() }
+                SecureField("API key", text: $keyField.text, prompt: Text("Stored only in your local Keychain")).focused($focusedField, equals: .key).onSubmit { commitText() }
             }
             LabeledContent("Model") {
                 HStack(spacing: 6) {
@@ -642,11 +771,93 @@ private struct SettingsView: View {
         }
     }
 
+    @ViewBuilder private var sentenceTranslationPicker: some View {
+        let picker = Picker("Sentence translation", selection: $sentenceTranslationMode) {
+            Text("Instant first").tag(SentenceTranslationMode.instantFirst)
+            Text("Model only").tag(SentenceTranslationMode.modelOnly)
+            Text("Offline only").tag(SentenceTranslationMode.offlineOnly)
+        }
+        if let onSnapshotReady, !isLocalModelDemo {
+            snapshotWhenVisible(picker.id("sentence-translation"), onReady: onSnapshotReady)
+        } else {
+            picker
+        }
+    }
+
+    private func snapshotWhenVisible<Row: View>(_ row: Row, onReady: @escaping @MainActor () -> Void) -> some View {
+        row.onGeometryChange(for: Bool.self) { geometry in
+            let row = CGRect(origin: .zero, size: geometry.size)
+            guard !row.isEmpty, let viewport = geometry.bounds(of: .named("settings-viewport")) else {
+                return false
+            }
+            return viewport.contains(row)
+        } action: { isVisible in
+            if isVisible { onReady() }
+        }
+    }
+
+    @ViewBuilder private var localTranslationRows: some View {
+        LabeledContent("Model file") {
+            HStack {
+                Text(localTranslation.modelPath.map { ($0 as NSString).lastPathComponent } ?? "—")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Button("Choose…") { chooseLocalTranslationFile(isModel: true) }
+            }
+        }
+        LabeledContent("llama-server") {
+            HStack {
+                Text(localTranslation.serverPath ?? (isDemo ? nil : localTranslation.resolveServer()?.path) ?? "—")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Button("Choose…") { chooseLocalTranslationFile(isModel: false) }
+            }
+        }
+        let ready = Text("Local model is ready.").font(.caption).foregroundStyle(.secondary)
+        if isLocalModelDemo {
+            if let onSnapshotReady {
+                snapshotWhenVisible(ready, onReady: onSnapshotReady)
+            } else {
+                ready
+            }
+        } else if case .failure(let reason) = isDemo ? .failure(.localModelNotChosen) : localTranslation.configuration() {
+            Text(SentenceTranslationPolicy.unavailableCard(for: reason).title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            ready
+        }
+        Text("GlossPop starts a llama.cpp server on this Mac only when needed. Text sent to the local engine stays on this Mac. Use the Hy-MT2 1.8B translation model (GGUF). You can install llama.cpp with Homebrew.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private func saveLocalTranslationSetting(_ save: () -> Void) {
+        guard !isDemo else { return }
+        save()
+        (NSApp.delegate as? AppDelegate)?.localTranslationSettingsDidChange()
+    }
+
+    private func chooseLocalTranslationFile(isModel: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if isModel, let gguf = UTType(filenameExtension: "gguf") {
+            panel.allowedContentTypes = [gguf]
+        }
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        if isModel {
+            localTranslation.modelPath = file.path
+        } else {
+            localTranslation.serverPath = file.path
+        }
+    }
+
     private func captionFor(_ mode: DictionaryMode) -> String {
         switch mode {
         case .offline:
-            // The no-auto-network promise is per word/phrase; sentences still go to the model.
-            return String(localized: "macOS system dictionary only (offline, instant). A miss shows an “Explain with AI” button — nothing is ever sent automatically. Sentences still use your translation model.")
+            return SentenceTranslationPolicy.offlineDictionaryCaption(for: sentenceTranslationMode)
         case .aiOnly:
             return String(localized: "Skip the system dictionary — words/phrases go straight to the AI dictionary: definition in your second language, meaning in your first.")
         case .offlineThenAI, .offlinePlusAI:
@@ -694,7 +905,25 @@ private struct SettingsView: View {
                 ForEach(langChoices(including: secondLang), id: \.self) { Text(TargetLanguage.label($0)).tag($0) }
             }
             Toggle("Sentences → translation + syntax analysis", isOn: $sentenceEnabled)
+                .disabled(!sentenceTranslationMode.allowsSentenceAnalysis)
             Text("Translates into your first language; text already in it goes to the second. AI dictionary: second-language definition + first-language meaning.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var pronunciationSection: some View {
+        Section("Pronunciation") {
+            Picker("English accent", selection: $speechAccent) {
+                Text("British").tag(EnglishAccent.british)
+                Text("American").tag(EnglishAccent.american)
+            }
+            Picker("Speaking speed", selection: $speechRate) {
+                Text("Normal").tag(SpeechRatePreset.normal)
+                Text("Slow").tag(SpeechRatePreset.slow)
+            }
+            Toggle("Read words aloud automatically", isOn: $autoPlayWord)
+            Toggle("Read sentences aloud automatically", isOn: $autoReadSentence)
+            Text("Uses the voices installed on this Mac; nothing is sent anywhere. Better-sounding voices can be downloaded in System Settings.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -744,10 +973,32 @@ private struct SettingsView: View {
     /// A cloud host the user has typed but never confirmed — translation stays DISABLED for it until the
     /// one-time confirmation, which is the compatibility-check click itself (no modal, just this hint).
     private var pendingConsentHost: String? {
-        guard !isDemo else { return nil }
-        guard !trimmedModel.isEmpty, let u = BYOKConfig.url(trimmedBase), !BYOKConfig.isLocal(trimmedBase),
-              let host = u.host else { return nil }
-        return BYOKConfig.consentedHost == host ? nil : host
+        guard !isDemo, case .awaitingConfirmation(let host) = formReadiness else { return nil }
+        return host
+    }
+
+    /// Warning for a plain-http endpoint in the form (preset or custom): either the system will refuse it,
+    /// or the key and selected text would travel unencrypted.
+    private var cleartextWarning: String? {
+        switch BYOKConfig.transport(trimmedBase) {
+        case .cleartextBlocked(let host):
+            return String(localized: "macOS blocks unencrypted connections to \(host). Use https:// instead.")
+        case .cleartextExposed(let host):
+            return String(localized: "Your API key and selected text travel unencrypted to \(host).")
+        case .secure, .loopback, nil:
+            return nil
+        }
+    }
+
+    /// Readiness of the endpoint + model in the form. `isEnabled` is deliberately false: only a host the
+    /// user confirmed (or loopback) counts, whatever an earlier configuration had enabled.
+    private var formReadiness: BYOKConfig.Readiness {
+        BYOKConfig.readiness(
+            baseURL: trimmedBase,
+            model: trimmedModel,
+            isEnabled: false,
+            confirmedHosts: BYOKConfig.confirmedHosts
+        )
     }
 
     /// Persist the text-field config (instant-apply: runs on focus loss / Return / provider switch / close).
@@ -755,14 +1006,13 @@ private struct SettingsView: View {
     @discardableResult
     private func commitText() -> Bool {
         guard !isDemo else { return false }
+        rescopeKeyField()
         let folded = BYOKConfig.fold(base: trimmedBase, path: trimmedPath)
         baseURL = folded.base; apiPath = folded.path   // reflect the normalized split back into the fields
-        if BYOKConfig.apiKey != trimmedKey {
-            guard BYOKConfig.setAPIKey(trimmedKey) else {
-                status = String(localized: "Keychain write failed")
-                statusOK = false
-                return false
-            }
+        guard keyField.persist() else {
+            status = String(localized: "Keychain write failed")
+            statusOK = false
+            return false
         }
         BYOKConfig.baseURL = folded.base
         BYOKConfig.apiPath = folded.path
@@ -775,11 +1025,27 @@ private struct SettingsView: View {
         return true
     }
 
+    /// Keeps the key field scoped to the endpoint in the form (see `BYOKKeyField.rescope`). Runs from
+    /// onChange and again before every commit or request, because a button press does not move focus and
+    /// the onChange for an edit may not have fired yet.
+    private func rescopeKeyField() {
+        guard !isDemo else { return }
+        guard keyField.rescope(to: trimmedBase) else {
+            status = String(localized: "Keychain write failed")
+            statusOK = false
+            return
+        }
+    }
+
     /// Active = valid endpoint + model + (local OR consented cloud host). An un-consented cloud host stays
     /// disabled so nothing is ever auto-sent before the user's one-time confirmation.
     private func refreshEnabled(foldedBase: String) {
-        let consented = BYOKConfig.isLocal(foldedBase) || BYOKConfig.consentedHost == BYOKConfig.host(foldedBase)
-        BYOKConfig.isEnabled = (BYOKConfig.url(foldedBase) != nil && !trimmedModel.isEmpty && consented)
+        BYOKConfig.isEnabled = BYOKConfig.readiness(
+            baseURL: foldedBase,
+            model: trimmedModel,
+            isEnabled: false,
+            confirmedHosts: BYOKConfig.confirmedHosts
+        ) == .ready
     }
 
     private func applyLanguages() {
@@ -794,12 +1060,13 @@ private struct SettingsView: View {
 
     private func fetchModels() {
         guard !isDemo, !isBusy, supportsModelDiscovery else { return }
+        rescopeKeyField()
         let base = trimmedBase
-        let key = trimmedKey
         let path = trimmedPath
         let format = apiFormat
         let keyHeader = apiKeyHeader
         let folded = BYOKConfig.fold(base: base, path: path)   // hit the SAME endpoint save() will persist
+        let key = keyField.key(for: folded.base)
         fetchingModels = true; status = nil
         inflight = Task {
             defer { fetchingModels = false }
@@ -812,7 +1079,7 @@ private struct SettingsView: View {
                     apiKey: key
                 )
                 guard base == trimmedBase,
-                      key == trimmedKey,
+                      key == keyField.key(for: folded.base),
                       path == trimmedPath,
                       format == apiFormat,
                       keyHeader == apiKeyHeader
@@ -822,12 +1089,12 @@ private struct SettingsView: View {
                 if trimmedModel.isEmpty, let first = result.first { model = first }
             } catch {
                 guard base == trimmedBase,
-                      key == trimmedKey,
+                      key == keyField.key(for: folded.base),
                       path == trimmedPath,
                       format == apiFormat,
                       keyHeader == apiKeyHeader
                 else { return }
-                models = []; status = String(localized: "Couldn't fetch models: \(error.localizedDescription)"); statusOK = false
+                models = []; status = String(localized: "Couldn't fetch models: \(TransportErrorDescription.message(for: error))"); statusOK = false
             }
         }
     }
@@ -840,9 +1107,8 @@ private struct SettingsView: View {
         guard !isDemo, !isBusy, commitText() else { return }
         // One-time consent: the check sends only built-in fixtures now and knowingly enables future
         // translations to this host. A persisted snapshot below is the exact configuration being assessed.
-        if let u = BYOKConfig.url(trimmedBase), !BYOKConfig.isLocal(trimmedBase), let host = u.host,
-           BYOKConfig.consentedHost != host {
-            BYOKConfig.consentedHost = host
+        if case .awaitingConfirmation(let host) = formReadiness {
+            BYOKConfig.confirmHost(host)
             refreshEnabled(foldedBase: trimmedBase)
         }
         guard let snapshot = BYOKConfig.snapshot() else {
@@ -881,7 +1147,7 @@ private struct SettingsView: View {
                 return
             } catch {
                 guard activeAssessmentKey == key, assessmentKey == key else { return }
-                status = String(localized: "Couldn't complete the compatibility check: \(error.localizedDescription)")
+                status = String(localized: "Couldn't complete the compatibility check: \(TransportErrorDescription.message(for: error))")
                 statusOK = false
             }
         }

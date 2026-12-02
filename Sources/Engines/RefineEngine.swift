@@ -1,23 +1,35 @@
 import Foundation
 
-// LLM translation engine: streams CUMULATIVE snapshots (each value is the full text-so-far) into the
-// card. `draft` is empty for a plain translation; a non-empty draft would ask the model to improve it.
-// Non-@MainActor so the network/LLM work runs off the main actor; consumed back on the main actor.
+// Translation engines yield cumulative snapshots for the result card and can run off the main actor.
+// An empty draft requests a direct translation. A non-empty draft requests a revision.
 protocol RefineEngine: Sendable {
-    var label: String { get }                       // e.g. "端上 LLM" / "云 · api.deepseek.com"
-    var provenance: String { get }                  // privacy note shown after refine (端上/本机/云·host)
+    var label: String { get }                       // Engine name shown in the result card.
+    var provenance: String { get }                  // Indicates where the text is processed.
     func isAvailable() async -> Bool
     func refine(source: String, draft: String, targetCode: String) -> AsyncThrowingStream<String, Error>
 }
 
-// Shared prompt for plain-text refine (M3b). Input-aware structured prompts arrive in M3.5.
+// Shared prompts for plain-text translation and draft revision.
 enum RefinePrompt {
     static let maxSourceChars = 4000 // cap so a whole-page selection can't blow context / cost / privacy
 
-    static let system = """
+    /// True when the prompts send only the first `maxSourceChars` characters of `source`.
+    static func exceedsSourceLimit(_ source: String) -> Bool { source.count > maxSourceChars }
+
+    private static let translationSystem = """
+    You are a professional translator. Translate the source text accurately, naturally, and idiomatically \
+    into the target language. Output ONLY the translation — no notes, no quotes, no labels.
+    """
+
+    private static let revisionSystem = """
     You are a professional translator. Improve the draft translation so it is accurate, natural, and \
     idiomatic in the target language. Output ONLY the improved translation — no notes, no quotes, no labels.
     """
+
+    static func system(draft: String) -> String {
+        draft.isEmpty ? translationSystem : revisionSystem
+    }
+
     static func user(source rawSource: String, draft rawDraft: String, targetCode: String) -> String {
         let source = String(rawSource.prefix(maxSourceChars))
         let draft = String(rawDraft.prefix(maxSourceChars))
@@ -51,7 +63,7 @@ enum RefinePrompt {
         let sysBlank = customSystem.trimmingCharacters(in: ws).isEmpty
         let usrBlank = customUser.trimmingCharacters(in: ws).isEmpty
         guard !sysBlank || !usrBlank else {
-            return [["role": "system", "content": system],
+            return [["role": "system", "content": system(draft: draft)],
                     ["role": "user", "content": user(source: source, draft: draft, targetCode: targetCode)]]
         }
         let cappedSource = String(source.prefix(maxSourceChars))
@@ -60,7 +72,7 @@ enum RefinePrompt {
             let expanded = String(t.prefix(8000))
                 .replacingOccurrences(of: "$target", with: targetCode)
                 .replacingOccurrences(of: "$text", with: cappedSource)
-            return String(expanded.prefix(maxSourceChars + 4000)) // cap the EXPANDED result, not just the template (P2)
+            return String(expanded.prefix(maxSourceChars + 4000)) // cap the EXPANDED result, not just the template
         }
         var msgs: [[String: String]] = []
         if !sysBlank { msgs.append(["role": "system", "content": sub(customSystem)]) }

@@ -448,6 +448,33 @@ final class ModelCapabilityAssessorTests: XCTestCase {
         XCTAssertLessThanOrEqual(diagnostic.count, 180)
     }
 
+    func testExpectedBehaviourBlockedPlainHTTPConnectionYieldsTheActionableDiagnostic() async throws {
+        let engine = StubStructuredEngine(
+            refine: { _, _, _ in
+                failingStream(URLError(.appTransportSecurityRequiresSecureConnection))
+            },
+            structured: { _, _, _, _ in .sentence(validSentence()) }
+        )
+        let assessor = ModelCapabilityAssessor(
+            engine: engine,
+            languageJudge: { _, _ in .match }
+        )
+
+        let report = try await assessor.assess(firstLanguage: "zh-Hans", secondLanguage: "en")
+
+        guard case .failed(.request(let diagnostic, _)) = report.translation.outcome else {
+            return XCTFail("Expected a request diagnostic")
+        }
+        XCTAssertEqual(
+            diagnostic,
+            TransportErrorDescription.message(for: URLError(.appTransportSecurityRequiresSecureConnection))
+        )
+        XCTAssertNotEqual(
+            diagnostic,
+            URLError(.appTransportSecurityRequiresSecureConnection).localizedDescription
+        )
+    }
+
     func testLanguageValidatorDistinguishesStrongMatchesAndUncertainShortText() {
         XCTAssertEqual(
             ModelOutputLanguageValidator.compare(
@@ -497,6 +524,43 @@ final class ModelCapabilityAssessorTests: XCTestCase {
         XCTAssertEqual(
             ModelOutputLanguageValidator.compare(text: samples["zh-Hans"]!, expectedCode: "zh-Hant"),
             .mismatch(detectedCode: "zh-Hans")
+        )
+    }
+
+    func testExpectedBehaviourValidatorAcceptsScriptNeutralChineseForEitherScript() {
+        // "大家好，我是小王。" and "你好世界" share every character between the scripts.
+        for text in ["大家好，我是小王。", "他昨天去了北京，明天回上海。", "你好世界"] {
+            XCTAssertEqual(ModelOutputLanguageValidator.compare(text: text, expectedCode: "zh-Hans"), .match, text)
+            XCTAssertEqual(ModelOutputLanguageValidator.compare(text: text, expectedCode: "zh-Hant"), .match, text)
+        }
+    }
+
+    func testExpectedBehaviourValidatorChineseScriptDecisionIsIndependentOfTheRecognisersGuess() {
+        let zhHans = Locale.Language(identifier: "zh-Hans")
+        let zhHant = Locale.Language(identifier: "zh-Hant")
+        XCTAssertEqual(
+            ModelOutputLanguageValidator.compareChineseScript(text: "你好世界", expected: zhHans, confidence: 0.8),
+            .match
+        )
+        XCTAssertEqual(
+            ModelOutputLanguageValidator.compareChineseScript(text: "雖然下雨了", expected: zhHans, confidence: 0.9),
+            .mismatch(detectedCode: "zh-Hant")
+        )
+        XCTAssertEqual(
+            ModelOutputLanguageValidator.compareChineseScript(text: "虽然下雨了", expected: zhHant, confidence: 0.9),
+            .mismatch(detectedCode: "zh-Hans")
+        )
+        XCTAssertEqual(
+            ModelOutputLanguageValidator.compareChineseScript(text: "虽然下雨了", expected: zhHans, confidence: 0.9),
+            .match
+        )
+        XCTAssertEqual(
+            ModelOutputLanguageValidator.compareChineseScript(text: "雖然下雨了", expected: zhHans, confidence: 0.5),
+            .inconclusive
+        )
+        XCTAssertEqual(
+            ModelOutputLanguageValidator.compareChineseScript(text: "你好世界", expected: zhHans, confidence: 0.1),
+            .inconclusive
         )
     }
 }

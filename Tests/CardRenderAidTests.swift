@@ -1,0 +1,40 @@
+import AppKit
+import XCTest
+@testable import GlossPop
+
+/// The rendering aid draws every fixture offscreen. Set `GLOSSPOP_RENDER_DIR` (passed to the test host
+/// as `TEST_RUNNER_GLOSSPOP_RENDER_DIR`) to keep the PNG files for inspection.
+@MainActor
+final class CardRenderAidTests: XCTestCase {
+    func testExpectedBehaviourEveryFixtureRendersToAPNG() async throws {
+        let kept = ProcessInfo.processInfo.environment["GLOSSPOP_RENDER_DIR"]
+        let directory = kept ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("glosspop-render-\(UUID().uuidString)").path
+        defer {
+            if kept == nil { try? FileManager.default.removeItem(atPath: directory) }
+        }
+        let files = await CardRenderAid.renderAll(into: directory)
+        // In light and dark: 9 word fixtures, 7 sentence fixtures and 2 footers; two sentence fixtures
+        // and the footers also at the compact setting.
+        let words = 9 * 2
+        let sentences = 5 * 2 + 2 * 2 * 2
+        let footers = 2 * 2 * 2
+        let systemTranslation = ["sentence-system-translation-light.png", "sentence-system-translation-dark.png"]
+        let localTranslation = ["sentence-local-translation-light.png", "sentence-local-translation-dark.png"]
+        XCTAssertEqual(files.count, words + sentences + footers + systemTranslation.count + localTranslation.count)
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("sentence-system-translation-") },
+            systemTranslation
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("sentence-local-translation-") },
+            localTranslation
+        )
+        for file in files {
+            let data = try Data(contentsOf: file)
+            let image = try XCTUnwrap(NSBitmapImageRep(data: data), file.lastPathComponent)
+            // The card is drawn at its 360 pt width, at scale 2.
+            XCTAssertEqual(image.pixelsWide, 720, file.lastPathComponent)
+        }
+    }
+}

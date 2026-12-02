@@ -4,7 +4,7 @@ import Foundation
 enum BYOKEngineFactory {
     static func make(
         snapshot: BYOKSnapshot,
-        session: URLSession = .shared
+        session: URLSession = BYOKTransport.session
     ) -> any StructuredRefineEngine {
         switch snapshot.apiFormat {
         case .openAI:

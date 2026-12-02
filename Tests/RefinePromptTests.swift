@@ -2,6 +2,55 @@ import XCTest
 @testable import GlossPop
 
 final class RefinePromptTests: XCTestCase {
+    func testEmptyDraftUsesDirectTranslationInstructions() {
+        let messages = RefinePrompt.messages(
+            source: "hello", draft: "", targetCode: "ja",
+            customSystem: "", customUser: "")
+
+        XCTAssertEqual(messages.first, ["role": "system", "content": """
+        You are a professional translator. Translate the source text accurately, naturally, and idiomatically \
+        into the target language. Output ONLY the translation — no notes, no quotes, no labels.
+        """])
+        XCTAssertEqual(messages.last, [
+            "role": "user", "content": "Translate the following text into ja. Output ONLY the translation.\n\nhello",
+        ])
+    }
+
+    func testNonEmptyDraftKeepsRevisionInstructions() {
+        let messages = RefinePrompt.messages(
+            source: "hello", draft: "bonjour", targetCode: "fr",
+            customSystem: "", customUser: "")
+
+        XCTAssertEqual(messages.first, ["role": "system", "content": """
+        You are a professional translator. Improve the draft translation so it is accurate, natural, and \
+        idiomatic in the target language. Output ONLY the improved translation — no notes, no quotes, no labels.
+        """])
+        XCTAssertEqual(messages.last?["content"], """
+        Target language: fr
+
+        Source:
+        hello
+
+        Draft translation:
+        bonjour
+
+        Improved translation:
+        """)
+    }
+
+    func testCustomSystemPromptOverridesBuiltInInstructions() {
+        for draft in ["", "bonjour"] {
+            let messages = RefinePrompt.messages(
+                source: "hello", draft: draft, targetCode: "fr",
+                customSystem: "Translate $text into $target in a formal register", customUser: " \n ")
+
+            XCTAssertEqual(messages, [
+                ["role": "system", "content": "Translate hello into fr in a formal register"],
+                ["role": "user", "content": "hello"],
+            ])
+        }
+    }
+
     func testTargetSubstitutedBeforeTextSoSourceLiteralSurvives() {
         // Source contains a literal "$target" — it must NOT be rewritten by the $target substitution.
         let msgs = RefinePrompt.messages(
@@ -16,7 +65,7 @@ final class RefinePromptTests: XCTestCase {
         let msgs = RefinePrompt.messages(
             source: "hello", draft: "", targetCode: "zh-Hans",
             customSystem: "   \n ", customUser: "")
-        XCTAssertEqual(msgs.first?["content"], RefinePrompt.system, "blank custom prompt → built-in system prompt")
+        XCTAssertEqual(msgs.first?["content"], RefinePrompt.system(draft: ""))
         XCTAssertEqual(msgs.count, 2)
     }
 

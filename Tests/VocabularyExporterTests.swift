@@ -3,9 +3,21 @@ import XCTest
 @testable import GlossPop
 
 final class VocabularyExporterTests: XCTestCase {
+    private let utf8BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
+
     func testFormatExtensionsAreStable() {
         XCTAssertEqual(VocabularyExportFormat.csv.filenameExtension, "csv")
         XCTAssertEqual(VocabularyExportFormat.ankiTSV.filenameExtension, "txt")
+    }
+
+    func testCSVStartsWithUTF8ByteOrderMark() throws {
+        let data = try VocabularyExporter.data(for: .csv, entries: [])
+        XCTAssertEqual(Array(data.prefix(utf8BOM.count)), utf8BOM)
+    }
+
+    func testAnkiExportStartsWithSeparatorHeaderWithoutByteOrderMark() throws {
+        let data = try VocabularyExporter.data(for: .ankiTSV, entries: [])
+        XCTAssertTrue(data.starts(with: "#separator:tab\n".utf8))
     }
 
     func testCSVPreservesEntryOrderLayersUnicodeAndEmptyValues() throws {
@@ -76,7 +88,7 @@ final class VocabularyExporterTests: XCTestCase {
             for: .csv,
             entries: [combined, systemOnly, aiOnly]
         )
-        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let text = try decodeCSV(data)
         let rows = try parseCSV(text)
 
         XCTAssertTrue(text.hasSuffix("\r\n"))
@@ -116,7 +128,7 @@ final class VocabularyExporterTests: XCTestCase {
         )
 
         let data = try VocabularyExporter.data(for: .csv, entries: [entry])
-        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let text = try decodeCSV(data)
         let rows = try parseCSV(text)
 
         XCTAssertEqual(rows.count, 2)
@@ -268,15 +280,11 @@ final class VocabularyExporterTests: XCTestCase {
     }
 
     func testEmptyExportsContainOnlyTheirSchema() throws {
-        let csv = try XCTUnwrap(
-            String(
-                data: VocabularyExporter.data(for: .csv, entries: []),
-                encoding: .utf8
-            )
-        )
+        let csv = try decodeCSV(VocabularyExporter.data(for: .csv, entries: []))
         let csvRows = try parseCSV(csv)
         XCTAssertEqual(csvRows.count, 1)
         XCTAssertEqual(csvRows[0].count, 11)
+        XCTAssertEqual(csvRows[0].first, "Term")
 
         let anki = try XCTUnwrap(
             String(
@@ -362,6 +370,11 @@ final class VocabularyExporterTests: XCTestCase {
             createdAt: Date(timeIntervalSince1970: 0),
             updatedAt: Date(timeIntervalSince1970: 60)
         )
+    }
+
+    private func decodeCSV(_ data: Data) throws -> String {
+        XCTAssertTrue(data.starts(with: utf8BOM))
+        return try XCTUnwrap(String(data: data.dropFirst(utf8BOM.count), encoding: .utf8))
     }
 
     private func parseCSV(_ value: String) throws -> [[String]] {

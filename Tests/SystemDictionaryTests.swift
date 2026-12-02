@@ -106,6 +106,24 @@ final class SystemDictionaryTests: XCTestCase {
         XCTAssertNotNil(SystemDictionary.parse(raw: accent, term: "creme brulee")) // diacritic-insensitive
     }
 
+    func testSpacedHeadwordsKeepTheirPrintedPrefixAndMoveTheLabelIntoTheBody() {
+        for (head, term, label) in [
+            ("noun phrase noun", "noun phrase", "noun"),
+            ("proper noun noun", "proper noun", "noun"),
+            ("Apollo 11 noun", "Apollo 11", "noun"),
+            ("Apollo 11 2 A. noun", "Apollo 11", "A. noun"),
+        ] {
+            let entry = SystemDictionary.parse(raw: "\(head) | BrE | a sample sense", term: term)
+            XCTAssertEqual(entry?.headword, term, head)
+            XCTAssertEqual(entry?.body, "\(label) a sample sense", head)
+        }
+    }
+
+    func testPhraseGuardRejectsLongerHeadwordWithTheSamePrefix() {
+        let raw = "ice cream van noun | væn | a vehicle with a freezer"
+        XCTAssertNil(SystemDictionary.parse(raw: raw, term: "ice cream"))
+    }
+
     func testPipelessPhraseGuardRejectsFirstWordHit() {
         // A pipe-less entry that opens with only the FIRST word of a spaced phrase is a sub-term hit.
         XCTAssertNil(SystemDictionary.parse(raw: "ice noun frozen water", term: "ice sculpture festival"))
