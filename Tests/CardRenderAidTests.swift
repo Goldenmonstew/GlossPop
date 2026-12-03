@@ -14,14 +14,18 @@ final class CardRenderAidTests: XCTestCase {
             if kept == nil { try? FileManager.default.removeItem(atPath: directory) }
         }
         let files = await CardRenderAid.renderAll(into: directory)
-        // In light and dark: 9 word fixtures, 7 sentence fixtures and 2 footers; two sentence fixtures
+        // In light and dark: 10 word fixtures, 7 sentence fixtures and 2 footers; two sentence fixtures
         // and the footers also at the compact setting.
-        let words = 9 * 2
+        let words = 10 * 2
         let sentences = 5 * 2 + 2 * 2 * 2
         let footers = 2 * 2 * 2
         let systemTranslation = ["sentence-system-translation-light.png", "sentence-system-translation-dark.png"]
         let localTranslation = ["sentence-local-translation-light.png", "sentence-local-translation-dark.png"]
         XCTAssertEqual(files.count, words + sentences + footers + systemTranslation.count + localTranslation.count)
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("word-system-and-ai-") },
+            ["word-system-and-ai-light.png", "word-system-and-ai-dark.png"]
+        )
         XCTAssertEqual(
             files.map(\.lastPathComponent).filter { $0.hasPrefix("sentence-system-translation-") },
             systemTranslation

@@ -121,7 +121,12 @@ enum CardRenderAid {
 
     private static func renderView(_ model: PanelModel, dark: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ResultCardContent(model: model, onResultEvent: { _ in })
+            VStack(alignment: .leading, spacing: 6) {
+                if let headword = model.pinnedHeadword {
+                    PinnedWordCardHeadword(model: model, headword: headword, onResultEvent: { _ in })
+                }
+                ResultCardContent(model: model, onResultEvent: { _ in })
+            }
             ResultCardFooter(model: model, onAction: { _ in }, onResultEvent: { _ in })
         }
         .padding(14)
@@ -587,6 +592,12 @@ enum CardRenderAid {
         let aiOnly = wordModel(speech: speech, source: "glosspop", entry: nil, aiEntry: noGroups, groups: [])
         aiOnly.subtitle = String(localized: "AI dictionary")
         fixtures.append(Fixture(name: "word-no-groups", model: aiOnly))
+        var recordAI = DictionaryEntry()
+        recordAI.headword = "record"
+        recordAI.pronunciation = "/ˈrɛkɔːd/"
+        recordAI.senses = [Sense(partOfSpeech: "noun", definition: "information kept for later use", translation: "记录")]
+        fixtures.append(Fixture(name: "word-system-and-ai", model: wordModel(
+            speech: speech, source: "record", entry: recordEntry, aiEntry: recordAI, groups: record)))
         // Too wide for one line: the accents stack.
         let long = [PronunciationGroup(label: "", variants: [
             v(.british, "ˌantɪdɪsɪˌstablɪʃmənˈtɛːrɪənɪz(ə)m"), v(.american, "ˌæn(t)iˌdɪsəˌstæblɪʃmənˈtɛriəˌnɪzəm"),

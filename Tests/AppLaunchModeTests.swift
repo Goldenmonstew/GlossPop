@@ -226,14 +226,15 @@ final class AppLaunchModeTests: XCTestCase {
         XCTAssertEqual(local.sentenceTranslationPlan(saved: .modelOnly), .instantOnly)
     }
 
-    func testLocalDemoReportCannotBeDismissedWhileWaitingForTranslation() {
+    func testDemoReportsDisableDismissalMonitoringForBothEngines() {
         let demo = ["GlossPop", "--demo-translate", "Hello"]
         let local = ["--demo-local-model", "translation.gguf"]
         let report = ["--demo-translate-report", "card output"]
 
         XCTAssertFalse(AppLaunchMode(arguments: demo + local + report).monitorsPanelDismissal)
+        XCTAssertFalse(AppLaunchMode(arguments: demo + report).monitorsPanelDismissal)
         XCTAssertTrue(AppLaunchMode(arguments: demo + local).monitorsPanelDismissal)
-        XCTAssertTrue(AppLaunchMode(arguments: demo + report).monitorsPanelDismissal)
+        XCTAssertTrue(AppLaunchMode(arguments: demo).monitorsPanelDismissal)
         XCTAssertTrue(AppLaunchMode(arguments: ["GlossPop"]).monitorsPanelDismissal)
     }
 

@@ -146,8 +146,9 @@ struct AppLaunchMode: Equatable {
     var demoTranslationEngine: InstantSentenceEngine { demoLocalModelPath == nil ? .macOS : .localModel }
     var demoTranslationReportTimeout: Duration { .seconds(demoTranslationEngine == .localModel ? 60 : 30) }
     var monitorsPanelDismissal: Bool {
+        // Dismissal cancels the translation before the demo can write its report.
         tokenLayoutMeasurementDirectory == nil && speechSelfTestDirectory == nil
-            && (demoLocalModelPath == nil || demoTranslationReportDirectory == nil)
+            && demoTranslationReportDirectory == nil
     }
 }
 

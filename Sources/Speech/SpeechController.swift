@@ -69,7 +69,7 @@ final class SpeechController<ID: Hashable & Sendable> {
     private(set) var state: SpeechState<ID> = .idle
     /// The installed voices, as last loaded.
     private(set) var voices: [SpeechVoice] = []
-    /// Whether a load has completed at least once.
+    /// Whether a voice list has been published at least once.
     private(set) var hasLoadedVoices = false
 
     @ObservationIgnored private let synthesiser: any SpeechSynthesising
@@ -78,10 +78,11 @@ final class SpeechController<ID: Hashable & Sendable> {
     @ObservationIgnored private let makeUtterance: SpeechUtteranceBuilder
     @ObservationIgnored private let calibrator: IPACalibrator
     @ObservationIgnored private var voiceObservation: NotificationObservation?
-    @ObservationIgnored private var voiceLoadGeneration: UInt64 = 0
-    /// The most recently started load, so a caller (a test) can await one it did not start itself.
+    @ObservationIgnored private var isLoadingVoices = false
+    @ObservationIgnored private var voiceReloadRequested = false
+    /// Completes after the latest request has been covered by a published voice list.
     @ObservationIgnored private(set) var latestVoiceLoad: Task<Void, Never>?
-    /// The calibrations the most recently published load started, for the same reason.
+    /// The background calibrations started by the most recent publication.
     @ObservationIgnored private(set) var latestCalibrations: [Task<IPACalibration.Verdict, Never>] = []
     @ObservationIgnored private var nextToken: SpeechUtteranceToken = 0
     @ObservationIgnored private var current: Current?
@@ -200,22 +201,34 @@ final class SpeechController<ID: Hashable & Sendable> {
         cancelCurrent()
     }
 
-    /// Re-reads the installed voices off the main actor and publishes them; also runs when the system
-    /// reports a change. When loads overlap, only the most recently started one is published. Once
-    /// published, the voices both English accents resolve to are calibrated for IPA in the background;
-    /// until a voice passes, its requests are read as plain text. The returned task lets tests await the
-    /// published list.
+    /// Requests a fresh voice list. Requests during a load share one follow-up read, and the returned
+    /// task completes after the last read is published. Publication starts background IPA calibration
+    /// for the voices both English accents resolve to.
     @discardableResult
     func loadVoices() -> Task<Void, Never> {
-        voiceLoadGeneration &+= 1
-        let generation = voiceLoadGeneration
+        if isLoadingVoices, let latestVoiceLoad {
+            voiceReloadRequested = true
+            return latestVoiceLoad
+        }
+
         let loader = voiceLoader
+        isLoadingVoices = true
         let task = Task { [weak self] in
-            let loaded = await loader()
-            guard let self, generation == self.voiceLoadGeneration else { return }
-            self.voices = loaded
-            self.hasLoadedVoices = true
-            self.latestCalibrations = self.calibrateEnglishVoices()
+            while true {
+                let loaded = await loader()
+                guard let self else { return }
+                if !self.voiceReloadRequested {
+                    self.voices = loaded
+                    self.hasLoadedVoices = true
+                    self.latestCalibrations = self.calibrateEnglishVoices()
+                }
+                // Publication can synchronously trigger another request through observation.
+                guard self.voiceReloadRequested else {
+                    self.isLoadingVoices = false
+                    return
+                }
+                self.voiceReloadRequested = false
+            }
         }
         latestVoiceLoad = task
         return task

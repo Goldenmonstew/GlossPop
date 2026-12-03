@@ -43,9 +43,16 @@ struct SpeechVoice: Equatable, Hashable, Sendable {
 }
 
 extension SpeechVoice {
-    /// `installed()` on a background thread, so the caller's actor does not wait on the system list.
-    static func loadInstalled() async -> [SpeechVoice] {
-        await Task.detached(priority: .utility) { installed() }.value
+    private static let voiceReadQueue = DispatchQueue(label: "GlossPop.voice-list", qos: .utility)
+
+    /// Serialises reads on a dispatch queue because the system may block waiting for work on the
+    /// Swift cooperative pool.
+    static func loadInstalled(read: @escaping @Sendable () -> [SpeechVoice] = { installed() }) async -> [SpeechVoice] {
+        await withCheckedContinuation { continuation in
+            voiceReadQueue.async {
+                continuation.resume(returning: read())
+            }
+        }
     }
 
     /// Whether the voice ships with macOS. Speech-synthesis extensions can register voices of their own
@@ -63,9 +70,8 @@ extension SpeechVoice {
         voices.filter(\.isSystemVoice)
     }
 
-    /// The installed system voices (see `isSystemVoice`). Reads the system voice list; produces no
-    /// sound. Blocks for tens of milliseconds or more, so the app uses `loadInstalled()`.
-    static func installed() -> [SpeechVoice] {
+    /// Reads the installed system voices (see `isSystemVoice`) synchronously on `voiceReadQueue`.
+    private static func installed() -> [SpeechVoice] {
         let voices = AVSpeechSynthesisVoice.speechVoices()
         var defaultIdentifiers: Set<String> = []
         for language in Set(voices.map(\.language)) {

@@ -135,6 +135,189 @@ final class SystemDictionaryTests: XCTestCase {
         XCTAssertEqual(e?.body.hasPrefix("noun"), true)
     }
 
+    // MARK: - Pinyin after translations
+
+    func testExpectedBehaviourRemovesPinyinFromEnglishChineseDefinitionsAndExamples() throws {
+        let samples = [
+            (
+                "crochet", "BrE ˈkrəʊʃeɪ, AmE kroʊˈʃeɪ",
+                "A. noun uncountable (art) 钩针编织 gōuzhēn biānzhī; (work) 钩针编织品 gōuzhēn biānzhīpǐn B. intransitive or transitive verb 用钩针编织 yòng gōuzhēn biānzhī",
+                "A. noun uncountable (art) 钩针编织; (work) 钩针编织品 B. intransitive or transitive verb 用钩针编织"
+            ),
+            (
+                "beautiful", "BrE ˈbjuːtɪf(ʊ)l, AmE ˈbjudəfəl",
+                "adjective ① (attractive) 美丽的 měilì de▸ she is the most beautiful woman I know 她是我认识的女人中最漂亮的 ② (wonderful) 令人愉悦的 lìng rén yúyuè de ‹weather, holiday, feeling›③ (skilful) 出色的 chūsè de",
+                "adjective ① (attractive) 美丽的▸ she is the most beautiful woman I know 她是我认识的女人中最漂亮的 ② (wonderful) 令人愉悦的 ‹weather, holiday, feeling›③ (skilful) 出色的"
+            ),
+            (
+                "schedule", "BrE ˈʃɛdjuːl, AmE ˈskɛdʒəl",
+                "A. noun ① (timetable for bus, train, etc.) 时刻表 shíkèbiǎo▸ railway or train schedules 火车时刻表 ③ (day-to-day-plans, timetable) 日程安排 rìchéng ānpái▸ a full schedule 满满的日程安排 ④ Law (of items) 清单 qīngdān; (of",
+                "A. noun ① (timetable for bus, train, etc.) 时刻表▸ railway or train schedules 火车时刻表 ③ (day-to-day-plans, timetable) 日程安排▸ a full schedule 满满的日程安排 ④ Law (of items) 清单; (of"
+            ),
+            (
+                "run", "BrE rʌn, AmE rən",
+                "A. intransitive verb ① (move quickly) 跑 pǎo▸ to come running literal 跑过来 figurative 赶紧做某人喜欢的事 gǎnjǐn zuò mǒu rén xǐhuan de shì▸ the customers will come running 顾客会踊跃购买的",
+                "A. intransitive verb ① (move quickly) 跑▸ to come running literal 跑过来 figurative 赶紧做某人喜欢的事▸ the customers will come running 顾客会踊跃购买的"
+            ),
+        ]
+        for (term, pronunciation, rawBody, cleanBody) in samples {
+            let entry = try XCTUnwrap(SystemDictionary.parse(raw: "\(term) | \(pronunciation) | \(rawBody)", term: term))
+            XCTAssertEqual(entry.headword, term)
+            XCTAssertEqual(entry.pronunciation, pronunciation)
+            XCTAssertEqual(entry.body, SystemDictionary.formatBody(cleanBody), term)
+            XCTAssertTrue(entry.hasCJK)
+        }
+    }
+
+    func testExpectedBehaviourChineseTermKeepsPinyinInPronunciationAndBody() throws {
+        let body = "noun ① meeting▸ 全体会议 quántǐ huìyì plenary session"
+        let entry = try XCTUnwrap(SystemDictionary.parse(raw: "会议 huìyì \(body)", term: "会议"))
+        XCTAssertEqual(entry.headword, "会议")
+        XCTAssertEqual(entry.pronunciation, "huìyì")
+        XCTAssertEqual(entry.body, SystemDictionary.formatBody(body))
+        let pipedEntry = SystemDictionary.parse(raw: "会议 | huìyì | \(body)", term: "会议")
+        XCTAssertEqual(pipedEntry?.body, SystemDictionary.formatBody(body))
+    }
+
+    func testEdgeCaseSupplementaryHanTermKeepsBodyPinyin() {
+        let body = "noun 吉祥 jíxiáng"
+        let entry = SystemDictionary.parse(raw: "𠮷 | jí | \(body)", term: "𠮷")
+        XCTAssertEqual(entry?.body, body)
+    }
+
+    func testExpectedBehaviourMonolingualBodyIsUnchanged() {
+        let body = "noun an informal place to meet, such as a café."
+        let entry = SystemDictionary.parse(raw: "meeting place | BrE ˈmiːtɪŋ pleɪs | \(body)", term: "meeting place")
+        XCTAssertEqual(entry?.body, body)
+        XCTAssertEqual(entry?.hasCJK, false)
+    }
+
+    func testExpectedBehaviourRemovesPinyinAcrossEllipsesSlashesAndParentheses() {
+        assertPinyinBody(
+            term: "time",
+            raw: "为…安排时间 wèi… ānpái shíjiān ‹event›; 选择 xuǎnzé ‹moment›▸",
+            expected: "为…安排时间 ‹event›; 选择 ‹moment›▸"
+        )
+        assertPinyinBody(
+            term: "way",
+            raw: "不妨碍某人/某事物 bù fáng'ài mǒu rén/mǒu shìwù (over and done with) 处理完某人/某事物 chǔlǐ wán mǒu rén/mǒu shìwù▸",
+            expected: "不妨碍某人/某事物 (over and done with) 处理完某人/某事物▸"
+        )
+        assertPinyinBody(
+            term: "hand",
+            raw: "不许干涉（某人/某物）！ bùxǔ gānshè(mǒu rén/mǒu wù)！▸ to keep",
+            expected: "不许干涉（某人/某物）！▸ to keep"
+        )
+        assertPinyinBody(
+            term: "place",
+            raw: "处于（某位置） chǔyú(mǒu wèizhi)▸ he placed",
+            expected: "处于（某位置）▸ he placed"
+        )
+        assertPinyinBody(
+            term: "work",
+            raw: "干得（太）辛苦 gàn de (tài)xīnkǔ▸",
+            expected: "干得（太）辛苦▸"
+        )
+        assertPinyinBody(
+            term: "hand",
+            raw: "把旧的…传下去 bǎ jiù de… chuán xiaqu ‹clothes›▸",
+            expected: "把旧的…传下去 ‹clothes›▸"
+        )
+        assertPinyinBody(
+            term: "thing",
+            raw: "需要考虑的是… xūyào kǎolǜ de shì…▸ the thing is",
+            expected: "需要考虑的是…▸ the thing is"
+        )
+    }
+
+    func testExpectedBehaviourRemovesSpacedChinesePunctuationWithPinyin() {
+        assertPinyinBody(
+            term: "go",
+            raw: "各就位，预备，跑！ gè jiùwèi ， yùbèi ， pǎo ！▸ from the word go 从一开始 cóng yīkāishǐ ㉘",
+            expected: "各就位，预备，跑！▸ from the word go 从一开始 ㉘"
+        )
+        assertPinyinBody(
+            term: "snow",
+            raw: "“雪花” “ xuěhuā ” ③ informal (cocaine) 白面儿 báimiànr B. snows",
+            expected: "“雪花” ③ informal (cocaine) 白面儿 B. snows"
+        )
+        assertPinyinBody(
+            term: "text",
+            raw: "《圣经》经文 《 Shèngjīng 》 jīngwén; figurative",
+            expected: "《圣经》经文; figurative"
+        )
+    }
+
+    func testExpectedBehaviourCountsEachDigitAsOneUnit() {
+        assertPinyinBody(term: "first", raw: "6月1日 6 yuè 1 rì ③", expected: "6月1日 ③")
+        assertPinyinBody(term: "seventy", raw: "70岁 7 0 suì B. adjective", expected: "70岁 B. adjective")
+    }
+
+    func testExpectedBehaviourCountsErhuaAndRecognisesPinyinAlpha() {
+        assertPinyinBody(term: "slipping", raw: "离开一会儿 líkāi yīhuìr▸", expected: "离开一会儿▸")
+        assertPinyinBody(
+            term: "woman",
+            raw: "她真有女人味儿啊！ tā zhēn yǒu nǚrén wèir ɑ ！ ",
+            expected: "她真有女人味儿啊！ "
+        )
+    }
+
+    func testExpectedBehaviourKeepsEnglishPhrasalVerbHeadings() {
+        assertPinyinBody(
+            term: "make",
+            raw: "追赶 zhuīgǎn make away intransitive verb ① (make off) 逃走 táozǒu▸",
+            expected: "追赶 make away intransitive verb ① (make off) 逃走▸"
+        )
+        assertPinyinBody(
+            term: "take",
+            raw: "动身去某处 dòngshēn qù mǒu chù take on A. [take sb on",
+            expected: "动身去某处 take on A. [take sb on"
+        )
+        assertPinyinBody(
+            term: "die",
+            raw: "慢慢枯死 mànmàn kūsǐ die out intransitive verb",
+            expected: "慢慢枯死 die out intransitive verb"
+        )
+    }
+
+    func testEdgeCaseMisdelimitedChineseSegmentKeepsPinyin() {
+        let body = "好啦, 别怕 hǎo la , bié pà PHRASAL VERBS"
+        assertPinyinBody(term: "come", raw: body, expected: body)
+    }
+
+    func testEdgeCaseIncompletePinyinStaysInTheBody() {
+        for (term, body) in [
+            ("Mat", "使结团 jié tuán▸ matted hair/wool 结团的毛发/缩绒毛"),
+            ("spring", "向后跳 xiàn ghòu tiào ② (return with elastic force)"),
+        ] {
+            assertPinyinBody(term: term, raw: body, expected: body)
+        }
+    }
+
+    func testEdgeCaseLatinLettersAndUnmarkedTextStayInTheBody() {
+        for (term, body) in [
+            ("a", "A音 A yīn, A调 A diào"),
+            ("karaoke", "卡拉OK kǎlā'ōukèi▸"),
+            ("example", "中文 an example"),
+        ] {
+            assertPinyinBody(term: term, raw: body, expected: body)
+        }
+    }
+
+    func testExpectedBehaviourPipelessEntryForLatinTermKeepsBodyPinyin() throws {
+        let raw = "安哥拉 Ānɡēlā noun Angola▸ …"
+        let entry = try XCTUnwrap(SystemDictionary.parse(raw: raw, term: "Angela"))
+        XCTAssertEqual(entry.headword, "Angela")
+        XCTAssertEqual(entry.pronunciation, "")
+        XCTAssertEqual(entry.body, SystemDictionary.formatBody(raw))
+    }
+
+    private func assertPinyinBody(term: String, raw: String, expected: String,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        let entry = SystemDictionary.parse(raw: "\(term) | \(raw)", term: term)
+        XCTAssertEqual(entry?.body, SystemDictionary.formatBody(expected), term, file: file, line: line)
+    }
+
     // MARK: - Body line classification (drives the Look Up-style card typography)
 
     func testClassifyLines() {

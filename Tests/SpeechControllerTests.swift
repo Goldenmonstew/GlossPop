@@ -136,18 +136,35 @@ private final class VoiceBox: @unchecked Sendable {
     }
 }
 
-/// Holds each load until the test answers it, so completion order can be chosen.
+/// Parks voice reads until the test answers the first one or opens the gate for all others.
 private actor LoadGate {
-    private var pending: [CheckedContinuation<[SpeechVoice], Never>?] = []
-    var waiting: Int { pending.count }
+    let firstStarted = XCTestExpectation(description: "First voice load started")
+    let secondStarted = XCTestExpectation(description: "Second voice load started")
+    private var pending: [CheckedContinuation<[SpeechVoice], Never>] = []
+    private var openVoices: [SpeechVoice]?
+    private var inFlight = 0
+    private(set) var loadCount = 0
+    private(set) var peakInFlight = 0
 
     func next() async -> [SpeechVoice] {
-        await withCheckedContinuation { pending.append($0) }
+        loadCount += 1
+        inFlight += 1
+        peakInFlight = max(peakInFlight, inFlight)
+        defer { inFlight -= 1 }
+        if loadCount == 1 { firstStarted.fulfill() }
+        if loadCount == 2 { secondStarted.fulfill() }
+        if let openVoices { return openVoices }
+        return await withCheckedContinuation { pending.append($0) }
     }
 
-    func answer(index: Int, with voices: [SpeechVoice]) {
-        pending[index]?.resume(returning: voices)
-        pending[index] = nil
+    func answerFirst(with voices: [SpeechVoice]) {
+        pending.removeFirst().resume(returning: voices)
+    }
+
+    func open(with voices: [SpeechVoice]) {
+        openVoices = voices
+        pending.forEach { $0.resume(returning: voices) }
+        pending.removeAll()
     }
 }
 
@@ -461,19 +478,80 @@ final class SpeechControllerTests: XCTestCase {
         XCTAssertTrue(controller.canSpeak(language: "ja"))
     }
 
-    func testEdgeCaseAnOlderLoadFinishingLastDoesNotOverwriteANewerOne() async {
+    func testExpectedBehaviourBurstOfVoiceReloadRequestsSharesOneFollowUp() async {
         let gate = LoadGate()
         let controller = makeUnloadedController(loader: { await gate.next() })
-        // Start the second load only once the first is parked, so the gate's order is the start order.
         let first = controller.loadVoices()
-        while await gate.waiting < 1 { await Task.yield() }
-        let second = controller.loadVoices()
-        while await gate.waiting < 2 { await Task.yield() }
-        await gate.answer(index: 1, with: voices)
-        await second.value
-        await gate.answer(index: 0, with: [])
+        guard await XCTWaiter.fulfillment(of: [gate.firstStarted], timeout: 2) == .completed else {
+            await gate.open(with: voices)
+            return XCTFail("The first voice load did not start")
+        }
+        let requests = (0..<20).map { _ in controller.loadVoices() }
+
+        await gate.answerFirst(with: [])
+        await gate.open(with: voices)
         await first.value
-        XCTAssertEqual(controller.voices.count, voices.count)
+        for request in requests { await request.value }
+
+        let loadCount = await gate.loadCount
+        let peakInFlight = await gate.peakInFlight
+        XCTAssertEqual(loadCount, 2)
+        XCTAssertEqual(peakInFlight, 1)
+        XCTAssertEqual(controller.voices, voices)
+    }
+
+    func testExpectedBehaviourQueuedVoiceReloadCompletesAfterItsListIsPublished() async {
+        let gate = LoadGate()
+        let controller = makeUnloadedController(loader: { await gate.next() })
+        controller.loadVoices()
+        guard await XCTWaiter.fulfillment(of: [gate.firstStarted], timeout: 2) == .completed else {
+            await gate.open(with: voices)
+            return XCTFail("The first voice load did not start")
+        }
+        let reload = controller.loadVoices()
+        let completed = XCTestExpectation(description: "Queued voice reload completed")
+        let voicesAtCompletion = Task {
+            await reload.value
+            let published = controller.voices
+            completed.fulfill()
+            return published
+        }
+
+        await gate.answerFirst(with: [])
+        guard await XCTWaiter.fulfillment(of: [gate.secondStarted], timeout: 2) == .completed else {
+            await gate.open(with: voices)
+            return XCTFail("The follow-up voice load did not start")
+        }
+        let whileParked = await XCTWaiter.fulfillment(of: [completed], timeout: 0.1)
+        XCTAssertEqual(whileParked, .timedOut)
+
+        await gate.open(with: voices)
+        let published = await voicesAtCompletion.value
+        XCTAssertEqual(published, voices)
+    }
+
+    func testExpectedBehaviourVoiceChangeNotificationBurstSharesOneFollowUp() async {
+        let gate = LoadGate()
+        let controller = makeUnloadedController(loader: { await gate.next() })
+        controller.loadVoices()
+        guard await XCTWaiter.fulfillment(of: [gate.firstStarted], timeout: 2) == .completed else {
+            await gate.open(with: voices)
+            return XCTFail("The first voice load did not start")
+        }
+        for _ in 0..<20 {
+            center.post(name: AVSpeechSynthesizer.availableVoicesDidChangeNotification, object: nil)
+        }
+        let latest = controller.latestVoiceLoad
+
+        await gate.answerFirst(with: [])
+        await gate.open(with: voices)
+        await latest?.value
+
+        let loadCount = await gate.loadCount
+        let peakInFlight = await gate.peakInFlight
+        XCTAssertEqual(loadCount, 2)
+        XCTAssertEqual(peakInFlight, 1)
+        XCTAssertEqual(controller.voices, voices)
     }
 
     func testExpectedBehaviourCanSpeakFollowsAccentFallback() async {

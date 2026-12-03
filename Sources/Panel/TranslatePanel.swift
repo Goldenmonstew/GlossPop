@@ -10,6 +10,11 @@ struct ResultActionFailure: Equatable {
     let message: String
 }
 
+struct WordCardHeadword: Equatable {
+    let text: String
+    let pronunciation: String
+}
+
 // Observable card state — lets instant→refine stream into the SAME card (PLAN §2.2/§2.5).
 @MainActor @Observable
 final class PanelModel {
@@ -86,6 +91,22 @@ final class PanelModel {
     /// The user's first language, read when the card decides which side a passage button reads.
     @ObservationIgnored var firstLanguage: () -> String = { TargetLanguage.firstLanguage }
     var isWordCard: Bool { systemEntry != nil || aiState != .none }
+
+    /// The line pinned above a word card's scroll view: the system entry's headword, else the AI entry's
+    /// once it is shown.
+    var pinnedHeadword: WordCardHeadword? {
+        if let systemEntry {
+            return WordCardHeadword(text: systemEntry.headword, pronunciation: systemEntry.pronunciation)
+        }
+        guard aiState == .done, let aiEntry else { return nil }
+        return WordCardHeadword(text: aiEntry.headword, pronunciation: aiEntry.pronunciation)
+    }
+
+    /// The AI section under a pinned system headword repeats a headword line only for a different word.
+    var showsAIHeadword: Bool {
+        guard let systemEntry, aiState == .done, let aiEntry else { return false }
+        return SystemDictionary.phraseNorm(systemEntry.headword) != SystemDictionary.phraseNorm(aiEntry.headword)
+    }
 
     /// Passage spans of this card, computed ahead of the passage button.
     @ObservationIgnored let passageSpans: PassageSpansStore
@@ -477,6 +498,30 @@ enum ResultCardHeight {
     static let maximumScrollViewport: CGFloat = 440
 }
 
+/// Allocates the viewport height after measuring the headword at its full height.
+private struct WordCardViewport: Layout {
+    let spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let headword = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+        let scroll = subviews[1].sizeThatFits(.init(width: headword.width, height: nil))
+        let idealHeight = headword.height + spacing + scroll.height
+        let availableHeight = max(headword.height, proposal.height ?? idealHeight)
+        let height = min(idealHeight, availableHeight, ResultCardHeight.maximumScrollViewport)
+        return CGSize(width: headword.width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let headwordProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let scrollOffset = subviews[0].sizeThatFits(headwordProposal).height + spacing
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: headwordProposal)
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + scrollOffset), anchor: .topLeading,
+            proposal: .init(width: bounds.width, height: max(0, bounds.height - scrollOffset))
+        )
+    }
+}
+
 private struct ResultCard: View {
     let model: PanelModel
     let onAction: (CardAction) -> Void
@@ -493,23 +538,16 @@ private struct ResultCard: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ScrollViewReader { proxy in
-                ScrollView {                          // only the CONTENT scrolls; footer stays pinned
-                    ResultCardContent(model: model, onResultEvent: onResultEvent)
+            // The headword line and its speaker buttons stay above the scroll view: the scroll to the AI
+            // section would otherwise move them out of view.
+            if let headword = model.pinnedHeadword {
+                WordCardViewport() {
+                    PinnedWordCardHeadword(model: model, headword: headword, onResultEvent: onResultEvent)
+                    scrollingContent
                 }
-                .scrollIndicators(.never)   // no chunky legacy scroller in the card (Apple's Look Up popover
-                                            // does the same); wheel/trackpad scrolling is unaffected
-                .frame(width: 332)
-                .frame(maxHeight: ResultCardHeight.maximumScrollViewport)
-                // A long system entry hides the appended AI section below the fold — bring it into view
-                // when the result lands so the user actually notices it arrived. Deferred one tick
-                // and NOT animated: an animated scroll racing the panel's own resize made the whole card
-                // bounce when the AI section landed (user feedback).
-                .onChange(of: model.aiState) {
-                    if model.aiState == .done, model.systemEntry != nil {
-                        DispatchQueue.main.async { proxy.scrollTo("aiSection", anchor: .top) }
-                    }
-                }
+                .clipped()
+            } else {
+                scrollingContent
             }
             // provenance + spinner always visible
             ResultCardFooter(model: model, onAction: onAction, onResultEvent: onResultEvent)
@@ -518,6 +556,27 @@ private struct ResultCard: View {
         .frame(width: 360, alignment: .leading)
         // chrome (blur/glass + corner) now lives on the WINDOW (NSGlassEffectView / NSVisualEffectView) —
         // a SwiftUI material here can't sample behind the window and double-draws over the real one
+    }
+
+    private var scrollingContent: some View {
+        ScrollViewReader { proxy in
+            ScrollView {                          // only the CONTENT scrolls; footer stays pinned
+                ResultCardContent(model: model, onResultEvent: onResultEvent)
+            }
+            .scrollIndicators(.never)   // no chunky legacy scroller in the card (Apple's Look Up popover
+                                        // does the same); wheel/trackpad scrolling is unaffected
+            .frame(width: 332)
+            .frame(maxHeight: ResultCardHeight.maximumScrollViewport)
+            // A long system entry hides the appended AI section below the fold — bring it into view
+            // when the result lands so the user actually notices it arrived. Deferred one tick
+            // and NOT animated: an animated scroll racing the panel's own resize made the whole card
+            // bounce when the AI section landed (user feedback).
+            .onChange(of: model.aiState) {
+                if model.aiState == .done, model.systemEntry != nil {
+                    DispatchQueue.main.async { proxy.scrollTo("aiSection", anchor: .top) }
+                }
+            }
+        }
     }
 }
 
@@ -532,7 +591,7 @@ struct ResultCardContent: View {
         let tokenisedTranslation = tokenised.flatMap { $0.side == .translation ? tokens($0) : nil }
         VStack(alignment: .leading, spacing: 8) {
             if model.isWordCard {
-                WordPhraseCard(model: model, onResultEvent: onResultEvent)
+                WordPhraseCard(model: model)
             } else {
                 if let tokenised, tokenised.side == .source {
                     tokens(tokenised)
@@ -710,14 +769,15 @@ struct ResultCardFooter: View {
 
 struct DictionaryCard: View {
     let entry: DictionaryEntry
-    /// Replaces the printed pronunciation on the result card; nil keeps the plain text.
-    var readings: HeadwordReadingsView?
+    var showsHeadword = true
     // Drop placeholder entries the model echoes from the schema (empty phrase+meaning rendered as a stray ":").
     private var idioms: [Idiom] { entry.idioms.filter { !$0.phrase.isEmpty || !$0.meaning.isEmpty } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HeadwordHeader(headword: entry.headword, pronunciation: entry.pronunciation, readings: readings)
+            if showsHeadword {
+                HeadwordHeader(headword: entry.headword, pronunciation: entry.pronunciation)
+            }
             ForEach(Array(entry.senses.enumerated()), id: \.offset) { _, sense in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -759,37 +819,11 @@ struct DictionaryCard: View {
 // The system section is NEVER replaced by AI.
 struct WordPhraseCard: View {
     let model: PanelModel
-    let onResultEvent: (ResultCardEvent) -> Void
-
-    /// Reading rows for the header of the first visible section, or nil to keep its printed text.
-    /// Rows wait until the groups are known so the header does not change shape when they arrive.
-    private func readings(headword: String, printed: String) -> HeadwordReadingsView? {
-        guard let context = model.context, let groups = model.pronunciationGroups else { return nil }
-        let trimmed = headword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spoken = trimmed.isEmpty ? context.source.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
-        guard let language = HeadwordReadings.language(
-            sourceLanguage: context.sourceLanguage, headword: spoken, groups: groups
-        ) else { return nil }
-        let rows = HeadwordReadings.rows(
-            language: language,
-            groups: groups,
-            printed: printed,
-            hasVoice: model.speech?.canSpeak(language: language) ?? false,
-            accents: HeadwordReadings.labelledAccents(in: model.speech?.voices ?? [])
-        )
-        guard !rows.isEmpty else { return nil }
-        return HeadwordReadingsView(
-            rows: rows, cardID: context.cardID, headword: spoken, language: language,
-            groups: groups, speech: model.speech
-        ) { request in
-            onResultEvent(.toggleSpeech(request))
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let sys = model.systemEntry {
-                SystemDictionaryCard(entry: sys, readings: readings(headword: sys.headword, printed: sys.pronunciation))
+                SystemDictionaryCard(entry: sys, showsHeadword: false)
             }
             if model.aiState != .none {
                 if model.systemEntry != nil { Divider() }
@@ -811,12 +845,7 @@ struct WordPhraseCard: View {
                                 if model.systemEntry != nil, !model.compact {   // 简洁浮窗 hides the section label
                                     Text("AI dictionary\(model.aiProvenance)").font(.caption2).foregroundStyle(.tertiary)
                                 }
-                                DictionaryCard(
-                                    entry: ai,
-                                    readings: model.systemEntry == nil
-                                        ? readings(headword: ai.headword, printed: ai.pronunciation)
-                                        : nil
-                                )
+                                DictionaryCard(entry: ai, showsHeadword: model.showsAIHeadword)
                             }
                         }
                     case .none: EmptyView()
@@ -830,11 +859,12 @@ struct WordPhraseCard: View {
 
 struct SystemDictionaryCard: View {
     let entry: SystemDictionary.Entry
-    /// Replaces the printed pronunciation on the result card; nil keeps the plain text.
-    var readings: HeadwordReadingsView?
+    var showsHeadword = true
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HeadwordHeader(headword: entry.headword, pronunciation: entry.pronunciation, readings: readings)
+            if showsHeadword {
+                HeadwordHeader(headword: entry.headword, pronunciation: entry.pronunciation)
+            }
             if !entry.body.isEmpty {
                 Text(Self.styled(entry.body)).font(.callout).fixedSize(horizontal: false, vertical: true)
             }

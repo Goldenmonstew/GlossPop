@@ -104,6 +104,43 @@ struct HeadwordReadingsView: View {
     }
 }
 
+/// The headword line of a word card, drawn above the scroll view so its speaker buttons stay in view.
+struct PinnedWordCardHeadword: View {
+    let model: PanelModel
+    let headword: WordCardHeadword
+    let onResultEvent: (ResultCardEvent) -> Void
+
+    /// Wait for the pronunciation groups before replacing the printed pronunciation with reading rows.
+    var readings: HeadwordReadingsView? {
+        guard let context = model.context, let groups = model.pronunciationGroups else { return nil }
+        let trimmed = headword.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = trimmed.isEmpty ? context.source.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        guard let language = HeadwordReadings.language(
+            sourceLanguage: context.sourceLanguage, headword: spoken, groups: groups
+        ) else { return nil }
+        let rows = HeadwordReadings.rows(
+            language: language,
+            groups: groups,
+            printed: headword.pronunciation,
+            hasVoice: model.speech?.canSpeak(language: language) ?? false,
+            accents: HeadwordReadings.labelledAccents(in: model.speech?.voices ?? [])
+        )
+        guard !rows.isEmpty else { return nil }
+        return HeadwordReadingsView(
+            rows: rows, cardID: context.cardID, headword: spoken, language: language,
+            groups: groups, speech: model.speech
+        ) { request in
+            onResultEvent(.toggleSpeech(request))
+        }
+    }
+
+    var body: some View {
+        HeadwordHeader(headword: headword.text, pronunciation: headword.pronunciation, readings: readings)
+            .textSelection(.enabled)
+            .frame(width: 332, alignment: .leading)
+    }
+}
+
 /// The headword line of a dictionary section: the headword with its printed pronunciation, or with
 /// reading rows when the result card supplies them.
 struct HeadwordHeader: View {

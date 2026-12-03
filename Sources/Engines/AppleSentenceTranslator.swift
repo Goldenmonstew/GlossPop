@@ -122,19 +122,16 @@ struct AppleSentenceTranslator: SystemSentenceTranslating {
         guard let source, let sourceCode else {
             return .unavailable(.sourceLanguageUndetected, sourceCode: nil, targetCode: targetCode)
         }
-        let availability: LanguageAvailability
-        if #available(macOS 26.4, *) {
-            availability = LanguageAvailability(preferredStrategy: .lowLatency)
-        } else {
-            availability = LanguageAvailability()
-        }
-
-        let status = await availability.status(from: source, to: target)
-        if let reason = Self.reasonForUnavailablePair(status) {
-            return .unavailable(reason, sourceCode: sourceCode, targetCode: targetCode)
-        }
 
         do {
+            let status = try await LanguageAvailabilityCheck.settle(
+                query: { await Self.queryAvailability(from: source, to: target) },
+                sleep: { try await Task.sleep(for: $0) }
+            )
+            if let reason = Self.reasonForUnavailablePair(status) {
+                return .unavailable(reason, sourceCode: sourceCode, targetCode: targetCode)
+            }
+
             try Task.checkCancellation()
             // An installed-source session cannot prompt for a download.
             let session: TranslationSession
@@ -159,7 +156,7 @@ struct AppleSentenceTranslator: SystemSentenceTranslating {
         } catch {
             // A pack can be removed after the first check.
             if !Task.isCancelled {
-                let currentStatus = await availability.status(from: source, to: target)
+                let currentStatus = await Self.queryAvailability(from: source, to: target)
                 if let reason = Self.reasonForUnavailablePair(currentStatus) {
                     return .unavailable(reason, sourceCode: sourceCode, targetCode: targetCode)
                 }
@@ -181,14 +178,32 @@ struct AppleSentenceTranslator: SystemSentenceTranslating {
         )
     }
 
+    @available(macOS 26.0, *)
+    private static func queryAvailability(
+        from source: Locale.Language, to target: Locale.Language
+    ) async -> LanguageAvailabilityCheck.Status {
+        let availability: LanguageAvailability
+        if #available(macOS 26.4, *) {
+            availability = LanguageAvailability(preferredStrategy: .lowLatency)
+        } else {
+            availability = LanguageAvailability()
+        }
+        switch await availability.status(from: source, to: target) {
+        case .installed: return .installed
+        case .supported: return .notInstalled
+        case .unsupported: return .unsupported
+        @unknown default: return .unknown
+        }
+    }
+
     private static func reasonForUnavailablePair(
-        _ status: LanguageAvailability.Status
+        _ status: LanguageAvailabilityCheck.Status
     ) -> InstantSentenceTranslationUnavailable? {
         switch status {
         case .installed: return nil
-        case .supported: return .languageNotDownloaded
+        case .notInstalled: return .languageNotDownloaded
         case .unsupported: return .unsupportedPair
-        @unknown default: return .translationFailed
+        case .unknown: return .translationFailed
         }
     }
 }

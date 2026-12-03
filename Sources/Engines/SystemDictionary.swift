@@ -75,7 +75,7 @@ enum SystemDictionary {
         }
         let readings = pronunciationReadings(inEntry: raw, term: t)
         return Entry(headword: headword, pronunciation: pron,
-                     body: formatBody(rawBody), hasCJK: hasCJK,
+                     body: formatLookupBody(rawBody, term: t), hasCJK: hasCJK,
                      pronunciations: pronunciationGroups(fromEntries: [readings]))
     }
 
@@ -152,6 +152,212 @@ enum SystemDictionary {
         }
         return hasNonASCIILetter
     }
+
+    private static func formatLookupBody(_ raw: String, term: String) -> String {
+        let body = term.range(of: hanCharacterPattern, options: .regularExpression) == nil
+            ? removingTranslationPinyin(from: raw) : raw
+        return formatBody(body)
+    }
+
+    private static let hanCharacterPattern = #"\p{Han}\p{M}*"#
+    private static let fullWidthPinyinPunctuation = Set("…，。！？；：、“”‘’《》〈〉「」『』【】（）")
+    private static let chineseTextPunctuation = fullWidthPinyinPunctuation.union("()/·—～－")
+    private static let pinyinPartSeparators = Set("'’-·…/()（）")
+    private static let spacedASCIIPunctuation: Set<Substring> = [",", "!", "?"]
+    private static let letteredSections: Set<Substring> = ["A.", "B.", "C.", "D.", "E.", "F.", "G.", "H."]
+
+    /// Removes the pinyin printed after each Chinese gloss of an English–Chinese entry. A run goes only when its
+    /// syllables, digits and erhua r match the Han characters and digits of the Chinese text before it, so text
+    /// that does not transcribe that Chinese (English headings, labels, a mismatched run) stays as it is.
+    private static func removingTranslationPinyin(from body: String) -> String {
+        let tokens = body.split(separator: " ")
+        var cleaned = ""
+        var retainedStart = body.startIndex
+        for index in tokens.indices.dropLast() {
+            let previous = tokens[index]
+            guard previous.endIndex > retainedStart,
+                  let units = chineseUnitCount(ending: previous),
+                  let end = pinyinRunEnd(in: tokens[(index + 1)...], matching: units) else { continue }
+            cleaned += body[retainedStart..<previous.endIndex]
+            retainedStart = end
+        }
+        cleaned += body[retainedStart...]
+        return cleaned
+    }
+
+    private static func chineseUnitCount(ending token: Substring) -> Int? {
+        var units = 0
+        var hasHan = false
+        for character in token.reversed() {
+            if character.isASCII, character.isNumber {
+                units += 1
+            } else if chineseTextPunctuation.contains(character) {
+                continue
+            } else if !character.isASCII,
+                      String(character).range(of: hanCharacterPattern, options: .regularExpression) != nil {
+                units += 1
+                hasHan = true
+            } else {
+                // A Latin prefix can be part of the original gloss and its transcription.
+                if hasHan, String(character).range(of: #"\p{Latin}\p{M}*"#, options: .regularExpression) != nil {
+                    return nil
+                }
+                break
+            }
+        }
+        return hasHan ? units : nil
+    }
+
+    private static func pinyinRunEnd(in tokens: ArraySlice<Substring>, matching units: Int) -> String.Index? {
+        var remaining = units
+        var hasMarkedLetter = false
+        for index in tokens.indices {
+            let token = tokens[index]
+            if spacedASCIIPunctuation.contains(token) || fullWidthPinyinPunctuationEnd(in: token) == token.endIndex {
+                continue
+            }
+            guard let pinyin = pinyinToken(in: token), pinyin.units <= remaining else { return nil }
+            remaining -= pinyin.units
+            hasMarkedLetter = hasMarkedLetter || pinyin.hasMarkedLetter
+            if remaining == 0 {
+                guard hasMarkedLetter else { return nil }
+                return confirmedPinyinEnd(pinyin.end, in: token, followedBy: tokens[(index + 1)...])
+            }
+            guard pinyin.end == token.endIndex else { return nil }
+        }
+        return nil
+    }
+
+    private static func confirmedPinyinEnd(_ matchedEnd: String.Index, in matchedToken: Substring,
+                                           followedBy tokens: ArraySlice<Substring>) -> String.Index? {
+        let suffix = matchedToken[matchedEnd...]
+        let afterPunctuation = suffix.drop(while: { ",!?".contains($0) })
+        if !afterPunctuation.isEmpty {
+            if afterPunctuation.startIndex != suffix.startIndex,
+               pinyinToken(in: afterPunctuation)?.hasMarkedLetter == true { return nil }
+            return matchedEnd
+        }
+
+        var end = matchedEnd
+        var canRemovePunctuation = suffix.isEmpty
+        for token in tokens {
+            if spacedASCIIPunctuation.contains(token) {
+                canRemovePunctuation = false
+                continue
+            }
+            if let punctuationEnd = fullWidthPinyinPunctuationEnd(in: token) {
+                if canRemovePunctuation { end = punctuationEnd }
+                if punctuationEnd != token.endIndex { break }
+                continue
+            }
+            // A further marked word can belong to a longer, mis-delimited Chinese segment.
+            if pinyinToken(in: token)?.hasMarkedLetter == true { return nil }
+            break
+        }
+        return end
+    }
+
+    private static func fullWidthPinyinPunctuationEnd(in token: Substring) -> String.Index? {
+        let rest = token.drop(while: fullWidthPinyinPunctuation.contains)
+        guard rest.startIndex != token.startIndex else { return nil }
+        // Punctuation attached to a following word can open a separate note.
+        if let next = rest.first, next.isLetter || (next.isASCII && next.isNumber) { return nil }
+        return rest.startIndex
+    }
+
+    private static func pinyinToken(in token: Substring) -> (units: Int, hasMarkedLetter: Bool, end: String.Index)? {
+        guard !letteredSections.contains(token) else { return nil }
+        let stem = token.prefix {
+            $0.isLetter || ($0.isASCII && $0.isNumber) || pinyinPartSeparators.contains($0)
+        }
+        var units = stem.filter { $0.isASCII && $0.isNumber }.count
+        var hasMarkedLetter = false
+        for part in stem.lowercased().split(whereSeparator: {
+            pinyinPartSeparators.contains($0) || ($0.isASCII && $0.isNumber)
+        }) {
+            var letters: [Character] = []
+            for character in part {
+                if character.isASCII, character.isLetter {
+                    letters.append(character)
+                } else if let toneless = tonelessPinyinLetters[character] {
+                    letters.append(toneless)
+                    hasMarkedLetter = hasMarkedLetter || character != "ê"
+                } else {
+                    return nil
+                }
+            }
+            guard let count = pinyinSyllableCount(letters) else { return nil }
+            units += count
+        }
+        guard units > 0 else { return nil }
+        let end = fullWidthPinyinPunctuationEnd(in: token[stem.endIndex...]) ?? stem.endIndex
+        return (units, hasMarkedLetter, end)
+    }
+
+    private static func pinyinSyllableCount(_ letters: [Character]) -> Int? {
+        // Use the fewest units among complete segmentations, counting a syllable-final r as one unit.
+        var minimumUnits = Array(repeating: Int.max, count: letters.count + 1)
+        minimumUnits[0] = 0
+        for start in letters.indices where minimumUnits[start] != Int.max {
+            // An apostrophe or other part boundary is required before a non-initial a, e or o.
+            if start > 0, "aeoê".contains(letters[start]) { continue }
+            let limit = min(start + maximumPinyinSyllableLength, letters.count)
+            for end in (start + 1)...limit where pinyinSyllables.contains(String(letters[start..<end])) {
+                let count = minimumUnits[start] + 1
+                minimumUnits[end] = min(minimumUnits[end], count)
+                if end < letters.count, letters[end] == "r" {
+                    minimumUnits[end + 1] = min(minimumUnits[end + 1], count + 1)
+                }
+            }
+        }
+        let count = minimumUnits[letters.count]
+        return count == Int.max ? nil : count
+    }
+
+    private static let tonelessPinyinLetters: [Character: Character] = [
+        "ā": "a", "á": "a", "ǎ": "a", "à": "a",
+        "ē": "e", "é": "e", "ě": "e", "è": "e",
+        "ī": "i", "í": "i", "ǐ": "i", "ì": "i",
+        "ō": "o", "ó": "o", "ǒ": "o", "ò": "o",
+        "ū": "u", "ú": "u", "ǔ": "u", "ù": "u",
+        "ü": "ü", "ǖ": "ü", "ǘ": "ü", "ǚ": "ü", "ǜ": "ü",
+        "ê": "ê", "ê̄": "ê", "ế": "ê", "ê̌": "ê", "ề": "ê",
+        "ḿ": "m", "ń": "n", "ň": "n", "ǹ": "n", "ɡ": "g", "ɑ": "a",
+    ]
+
+    // Toneless Mandarin syllables from ISO 7098 Annex A, with dictionary forms such as ê and hm.
+    private static let pinyinSyllables = Set("""
+        a ai an ang ao
+        ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu
+        ca cai can cang cao ce cei cen ceng cha chai chan chang chao che chen cheng chi chong chou chu chua
+        chuai chuan chuang chui chun chuo ci cong cou cu cuan cui cun cuo
+        da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du duan dui dun duo
+        e ei en eng er
+        fa fan fang fei fen feng fiao fo fou fu
+        ga gai gan gang gao ge gei gen geng gong gou gu gua guai guan guang gui gun guo
+        ha hai han hang hao he hei hen heng hm hng hong hou hu hua huai huan huang hui hun huo
+        ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue jun
+        ka kai kan kang kao ke kei ken keng kong kou ku kua kuai kuan kuang kui kun kuo
+        la lai lan lang lao le lei leng li lia lian liang liao lie lin ling liu lo long lou lu luan lun luo
+        lü lüe
+        m ma mai man mang mao me mei men meng mi mian miao mie min ming miu mo mou mu
+        n na nai nan nang nao ne nei nen neng ng ni nian niang niao nie nin ning niu nong nou nu nuan nun
+        nuo nü nüe
+        o ou
+        pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou pu
+        qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun
+        ran rang rao re ren reng ri rong rou ru rua ruan rui run ruo
+        sa sai san sang sao se sen seng sha shai shan shang shao she shei shen sheng shi shou shu shua shuai
+        shuan shuang shui shun shuo si song sou su suan sui sun suo
+        ta tai tan tang tao te tei teng ti tian tiao tie ting tong tou tu tuan tui tun tuo
+        wa wai wan wang wei wen weng wo wu
+        xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun
+        ya yai yan yang yao ye yi yin ying yo yong you yu yuan yue yun
+        za zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu
+        zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo
+        ê
+        """.split(whereSeparator: \.isWhitespace).map(String.init))
+    private static let maximumPinyinSyllableLength = pinyinSyllables.map(\.count).max() ?? 0
 
     // DCS returns the whole entry as ONE flat run-on string. Insert line breaks so it's readable instead of
     // a wall of text: each part-of-speech section, numbered sense, "•" sub-sense, and ORIGIN/etc. on its own line.
