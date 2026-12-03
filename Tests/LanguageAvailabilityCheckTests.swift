@@ -33,6 +33,20 @@ final class LanguageAvailabilityCheckTests: XCTestCase {
         try await assertSettles(.unsupported, statuses: [.notInstalled, .unsupported], sleeps: [.milliseconds(200)])
     }
 
+    func testExpectedBehaviourAlreadyCancelledCheckSkipsQueryAndWait() async {
+        await assertCancelledSettle(statuses: [.installed], cancelOn: nil, queries: 0, sleeps: [])
+    }
+
+    func testExpectedBehaviourCancellationDuringFirstQueryDiscardsUnsupportedStatus() async {
+        await assertCancelledSettle(statuses: [.unsupported], cancelOn: .unsupported, queries: 1, sleeps: [])
+    }
+
+    func testExpectedBehaviourCancellationDuringRecheckDiscardsInstalledStatus() async {
+        await assertCancelledSettle(
+            statuses: [.notInstalled, .installed], cancelOn: .installed, queries: 2, sleeps: [.milliseconds(200)]
+        )
+    }
+
     func testExpectedBehaviourCancellationDuringWaitStopsFurtherQueries() async {
         let script = ScriptedAvailability([.notInstalled, .installed])
         let (wait, releaseWait) = AsyncStream<Void>.makeStream()
@@ -187,6 +201,35 @@ final class LanguageAvailabilityCheckTests: XCTestCase {
         XCTAssertEqual(result, expected, file: file, line: line)
         XCTAssertEqual(queryCount, statuses.count, file: file, line: line)
         XCTAssertEqual(recordedSleeps, sleeps, file: file, line: line)
+    }
+
+    private func assertCancelledSettle(
+        statuses: [LanguageAvailabilityCheck.Status], cancelOn cancellationStatus: LanguageAvailabilityCheck.Status?,
+        queries: Int, sleeps: [Duration], file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let script = ScriptedAvailability(statuses)
+        let task = Task {
+            if cancellationStatus == nil {
+                withUnsafeCurrentTask { task -> Void in task?.cancel() }
+            }
+            return try await LanguageAvailabilityCheck.settle(
+                query: {
+                    let status = await script.query()
+                    if status == cancellationStatus {
+                        withUnsafeCurrentTask { task -> Void in task?.cancel() }
+                    }
+                    return status
+                },
+                sleep: { await script.recordSleep($0) }
+            )
+        }
+        do {
+            _ = try await task.value
+            XCTFail("The cancelled check returned a status", file: file, line: line)
+        } catch {
+            XCTAssertTrue(error is CancellationError, file: file, line: line)
+        }
+        await assertScript(script, queries: queries, sleeps: sleeps, retries: 0, file: file, line: line)
     }
 
     private func assertRecovery(

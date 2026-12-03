@@ -19,7 +19,9 @@ enum LanguageAvailabilityCheck {
         query: @Sendable () async -> Status,
         sleep: @Sendable (Duration) async throws -> Void
     ) async throws -> Status {
+        try Task.checkCancellation()
         let status = await query()
+        try Task.checkCancellation()
         return try await settle(startingAt: status, query: query, sleep: sleep)
     }
 
@@ -64,6 +66,7 @@ enum LanguageAvailabilityCheck {
             try await sleep(.milliseconds(200))
             try Task.checkCancellation()
             status = await query()
+            try Task.checkCancellation()
         }
         return status
     }

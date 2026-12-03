@@ -104,7 +104,7 @@ struct HeadwordReadingsView: View {
     }
 }
 
-/// The headword line of a word card, drawn above the scroll view so its speaker buttons stay in view.
+/// The headword line and its speaker buttons, shared by both word card layouts.
 struct PinnedWordCardHeadword: View {
     let model: PanelModel
     let headword: WordCardHeadword

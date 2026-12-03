@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 
 enum CardAction: Equatable { case none, openAccessibility, openSettings, aiDictionary }
 enum AIDictState: Equatable { case none, loading, done, failed }
@@ -43,6 +44,8 @@ final class PanelModel {
     private(set) var resultActionError: ResultActionFailure?
     /// System dictionary pronunciation groups of the headword; nil until known for this card.
     var pronunciationGroups: [PronunciationGroup]?
+    var scrollsHeadword = false
+    @ObservationIgnored let wordCardMeasurements = WordCardViewportMeasurements()
     /// The translation once it has finished streaming; nil before that and on word cards.
     var finishedTranslation: String?
     /// Interrupted translations can still be read with the footer speaker.
@@ -92,8 +95,8 @@ final class PanelModel {
     @ObservationIgnored var firstLanguage: () -> String = { TargetLanguage.firstLanguage }
     var isWordCard: Bool { systemEntry != nil || aiState != .none }
 
-    /// The line pinned above a word card's scroll view: the system entry's headword, else the AI entry's
-    /// once it is shown.
+    /// The word card's headword, pinned above the scroll view when space allows.
+    /// Uses the system entry's headword if present, otherwise the AI entry's once shown.
     var pinnedHeadword: WordCardHeadword? {
         if let systemEntry {
             return WordCardHeadword(text: systemEntry.headword, pronunciation: systemEntry.pronunciation)
@@ -102,7 +105,8 @@ final class PanelModel {
         return WordCardHeadword(text: aiEntry.headword, pronunciation: aiEntry.pronunciation)
     }
 
-    /// The AI section under a pinned system headword repeats a headword line only for a different word.
+    /// Whether the AI section shows a separate headword beneath the system headword.
+    /// True only when the AI result is shown and its headword is a different word.
     var showsAIHeadword: Bool {
         guard let systemEntry, aiState == .done, let aiEntry else { return false }
         return SystemDictionary.phraseNorm(systemEntry.headword) != SystemDictionary.phraseNorm(aiEntry.headword)
@@ -267,6 +271,7 @@ final class TranslatePanelController {
     func present() {
         cancelStreamingRefresh()
         model.compact = PanelConfig.compact   // pick up the Settings toggle for each new card
+        model.scrollsHeadword = false
         let panel = panelInstance()
         resize(anchorTop: false)
         positionNearCursor()
@@ -394,14 +399,28 @@ final class TranslatePanelController {
 
     private func resize(anchorTop: Bool) {
         guard let panel, let hosting else { return }
-        hosting.layoutSubtreeIfNeeded()
-        var height = min(max(hosting.fittingSize.height, 56), ResultCardHeight.maximumPanel)
+        func fittingHeight() -> CGFloat {
+            hosting.layoutSubtreeIfNeeded()
+            return min(max(hosting.fittingSize.height, 56), ResultCardHeight.maximumPanel)
+        }
+
+        let idealHeight = fittingHeight()
+        var height = idealHeight
         let oldTop = panel.frame.maxY
         if anchorTop, let vf = screenForCursor()?.visibleFrame {
-            // Grow only within the space BELOW the fixed top edge. The old clamp instead shifted the whole
-            // window up when growth hit the screen bottom — the card visibly jumped the moment the AI
-            // section landed (user feedback). Content beyond this scrolls inside the card.
-            height = min(height, max(oldTop - vf.minY, 56))
+            // Grow downwards from the fixed top edge, limited by the bottom of the screen. Moving the
+            // panel upwards to fit the AI result made the card jump. Excess content scrolls inside the card.
+            let availableHeight = max(oldTop - vf.minY, 56)
+            height = min(idealHeight, availableHeight)
+            if !model.scrollsHeadword, model.pinnedHeadword != nil,
+               let measured = model.wordCardMeasurements.idealHeights,
+               !ResultCardHeight.keepsHeadwordPinned(
+                   targetPanelHeight: height, idealPanelHeight: idealHeight,
+                   headwordHeight: measured.headword, scrollContentHeight: measured.scroll
+               ) {
+                model.scrollsHeadword = true
+                height = min(fittingHeight(), availableHeight)
+            }
         }
         if anchorTop, panel.isVisible {
             // Streaming growth eases instead of snapping. Top edge stays fixed, so reading
@@ -496,24 +515,49 @@ final class TranslatePanelController {
 enum ResultCardHeight {
     static let maximumPanel: CGFloat = 520
     static let maximumScrollViewport: CGFloat = 440
+    static let wordCardSpacing: CGFloat = 6
+
+    static func keepsHeadwordPinned(
+        targetPanelHeight: CGFloat, idealPanelHeight: CGFloat, headwordHeight: CGFloat, scrollContentHeight: CGFloat
+    ) -> Bool {
+        if targetPanelHeight >= idealPanelHeight { return true }
+        let idealScrollHeight = min(scrollContentHeight, maximumScrollViewport - headwordHeight - wordCardSpacing)
+        let visibleScrollHeight = idealScrollHeight - (idealPanelHeight - targetPanelHeight)
+        return visibleScrollHeight >= min(scrollContentHeight, 60)
+    }
+}
+
+@MainActor
+final class WordCardViewportMeasurements {
+    // Layout writes these heights from a nonisolated callback before resize reads them.
+    private nonisolated let heights = Mutex<(headword: CGFloat, scroll: CGFloat)?>(nil)
+
+    var idealHeights: (headword: CGFloat, scroll: CGFloat)? {
+        heights.withLock { $0 }
+    }
+
+    nonisolated func record(headword: CGFloat, scroll: CGFloat) {
+        heights.withLock { $0 = (headword, scroll) }
+    }
 }
 
 /// Allocates the viewport height after measuring the headword at its full height.
-private struct WordCardViewport: Layout {
-    let spacing: CGFloat = 6
+struct WordCardViewport: Layout {
+    var measurements: WordCardViewportMeasurements? = nil
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let headword = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
         let scroll = subviews[1].sizeThatFits(.init(width: headword.width, height: nil))
-        let idealHeight = headword.height + spacing + scroll.height
-        let availableHeight = max(headword.height, proposal.height ?? idealHeight)
+        measurements?.record(headword: headword.height, scroll: scroll.height)
+        let idealHeight = headword.height + ResultCardHeight.wordCardSpacing + scroll.height
+        let availableHeight = proposal.height ?? idealHeight
         let height = min(idealHeight, availableHeight, ResultCardHeight.maximumScrollViewport)
         return CGSize(width: headword.width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let headwordProposal = ProposedViewSize(width: bounds.width, height: nil)
-        let scrollOffset = subviews[0].sizeThatFits(headwordProposal).height + spacing
+        let scrollOffset = subviews[0].sizeThatFits(headwordProposal).height + ResultCardHeight.wordCardSpacing
         subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: headwordProposal)
         subviews[1].place(
             at: CGPoint(x: bounds.minX, y: bounds.minY + scrollOffset), anchor: .topLeading,
@@ -522,7 +566,7 @@ private struct WordCardViewport: Layout {
     }
 }
 
-private struct ResultCard: View {
+struct ResultCard: View {
     let model: PanelModel
     let onAction: (CardAction) -> Void
     let onResultEvent: (ResultCardEvent) -> Void
@@ -538,16 +582,15 @@ private struct ResultCard: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // The headword line and its speaker buttons stay above the scroll view: the scroll to the AI
-            // section would otherwise move them out of view.
-            if let headword = model.pinnedHeadword {
-                WordCardViewport() {
-                    PinnedWordCardHeadword(model: model, headword: headword, onResultEvent: onResultEvent)
-                    scrollingContent
+            ScrollViewReader { proxy in
+                viewport.onChange(of: model.aiState) {
+                    if model.aiState == .done, model.systemEntry != nil {
+                        // A long system entry can hide the AI section below the fold. Bring it into view
+                        // when the result arrives so the user sees it. Defer one tick and scroll without animation
+                        // because animating the scroll during the panel resize made the card bounce.
+                        DispatchQueue.main.async { proxy.scrollTo("aiSection", anchor: .top) }
+                    }
                 }
-                .clipped()
-            } else {
-                scrollingContent
             }
             // provenance + spinner always visible
             ResultCardFooter(model: model, onAction: onAction, onResultEvent: onResultEvent)
@@ -558,25 +601,39 @@ private struct ResultCard: View {
         // a SwiftUI material here can't sample behind the window and double-draws over the real one
     }
 
-    private var scrollingContent: some View {
-        ScrollViewReader { proxy in
-            ScrollView {                          // only the CONTENT scrolls; footer stays pinned
-                ResultCardContent(model: model, onResultEvent: onResultEvent)
+    @ViewBuilder private var viewport: some View {
+        let headword = model.pinnedHeadword
+        // Keep the headword and its speaker buttons above the scroll view so they stay visible
+        // when scrolling to the AI section. The headword scrolls with the content if too little
+        // height remains for the scroll area.
+        if let headword, !model.scrollsHeadword {
+            WordCardViewport(measurements: model.wordCardMeasurements) {
+                PinnedWordCardHeadword(model: model, headword: headword, onResultEvent: onResultEvent)
+                scrollingContent()
             }
-            .scrollIndicators(.never)   // no chunky legacy scroller in the card (Apple's Look Up popover
-                                        // does the same); wheel/trackpad scrolling is unaffected
-            .frame(width: 332)
-            .frame(maxHeight: ResultCardHeight.maximumScrollViewport)
-            // A long system entry hides the appended AI section below the fold — bring it into view
-            // when the result lands so the user actually notices it arrived. Deferred one tick
-            // and NOT animated: an animated scroll racing the panel's own resize made the whole card
-            // bounce when the AI section landed (user feedback).
-            .onChange(of: model.aiState) {
-                if model.aiState == .done, model.systemEntry != nil {
-                    DispatchQueue.main.async { proxy.scrollTo("aiSection", anchor: .top) }
+            .clipped()
+        } else {
+            scrollingContent(headword: headword)
+        }
+    }
+
+    private func scrollingContent(headword: WordCardHeadword? = nil) -> some View {
+        let content = ResultCardContent(model: model, onResultEvent: onResultEvent)
+        // Only the content scrolls. The footer stays pinned.
+        return ScrollView {
+            if let headword {
+                VStack(alignment: .leading, spacing: ResultCardHeight.wordCardSpacing) {
+                    PinnedWordCardHeadword(model: model, headword: headword, onResultEvent: onResultEvent)
+                    content
                 }
+            } else {
+                content
             }
         }
+        // Hide the bulky legacy scroller, as in Apple's Look Up popover. Wheel and trackpad scrolling still work.
+        .scrollIndicators(.never)
+        .frame(width: 332)
+        .frame(maxHeight: ResultCardHeight.maximumScrollViewport)
     }
 }
 

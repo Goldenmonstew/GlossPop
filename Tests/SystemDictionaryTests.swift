@@ -280,6 +280,118 @@ final class SystemDictionaryTests: XCTestCase {
         )
     }
 
+    func testExpectedBehaviourKeepsClosingParenthesesAroundPinyin() {
+        for (term, raw, expected) in [
+            ("run", "verb ① (逃跑 táopǎo) run away", "verb ① (逃跑) run away"),
+            ("capital", "noun ▸ the capital (北京 Běijīng) is big", "noun ▸ the capital (北京) is big"),
+            ("colloquial", "adjective （口语 kǒuyǔ） spoken", "adjective （口语） spoken"),
+        ] {
+            assertPinyinBody(term: term, raw: raw, expected: expected)
+        }
+    }
+
+    func testExpectedBehaviourRemovesPinyinWithAClosingParenthesisBetweenSyllables() {
+        assertPinyinBody(
+            term: "organise",
+            raw: "verb 为某人/某事物组织 wèi mǒu rén/mǒu shìwù)zǔzhī",
+            expected: "verb 为某人/某事物组织"
+        )
+    }
+
+    func testExpectedBehaviourKeepsUnmatchedFullWidthPunctuation() {
+        assertPinyinBody(term: "flake", raw: "noun “雪花 xuěhuā” (snow)", expected: "noun “雪花” (snow)")
+        assertPinyinBody(term: "flake", raw: "noun “雪花 xuěhuā ” (snow)", expected: "noun “雪花 ” (snow)")
+        assertPinyinBody(
+            term: "crochet",
+            raw: "noun 钩针编织 gōuzhēn biānzhī；(work) 钩针编织品 gōuzhēn biānzhīpǐn",
+            expected: "noun 钩针编织；(work) 钩针编织品"
+        )
+    }
+
+    func testExpectedBehaviourRemovesMatchingFullWidthQuestionMark() {
+        assertPinyinBody(term: "reconcile", raw: "他们和解了吗？ tāmen héjiěle ma ？", expected: "他们和解了吗？")
+    }
+
+    func testEdgeCasePinyinRunEndingInsideANumberStaysInTheBody() {
+        for (term, body) in [
+            ("half", "noun 约1.5倍 yuē 1.5 bèi"),
+            ("about", "adverb 达5%左右 dá 5% zuǒyòu"),
+            ("about", "adverb 约5 yuē 5%"),
+        ] {
+            assertPinyinBody(term: term, raw: body, expected: body)
+        }
+    }
+
+    func testEdgeCaseChineseSplitAcrossSpacesKeepsPinyin() {
+        for (term, body) in [
+            ("go", "exclamation 去吧, 他的书 qù ba , tā de shū"),
+            ("heart", "noun 把… 放在心上 bǎ … fàng zài xīn shang"),
+        ] {
+            assertPinyinBody(term: term, raw: body, expected: body)
+        }
+    }
+
+    func testExpectedBehaviourRemovesPinyinWhenPreviousHanIsOnAnotherLine() {
+        assertPinyinBody(term: "run", raw: "跑步\n 跑 pǎo", expected: "跑步\n 跑")
+    }
+
+    func testExpectedBehaviourRemovesPinyinAfterBracketedSenseNotes() {
+        assertPinyinBody(
+            term: "day",
+            raw: "noun ④ (specific day) [特定的] 日子 rìzi ⑤ (period) 时期",
+            expected: "noun ④ (specific day) [特定的] 日子 ⑤ (period) 时期"
+        )
+        assertPinyinBody(
+            term: "snow",
+            raw: "noun ② Television [电视或雷达屏幕上的] “雪花” “ xuěhuā ” ③ informal",
+            expected: "noun ② Television [电视或雷达屏幕上的] “雪花” ③ informal"
+        )
+        assertPinyinBody(
+            term: "rob",
+            raw: "verb ⑤ (rob) [尤指持枪] 抢劫 qiǎngjié ‹person, bank›",
+            expected: "verb ⑤ (rob) [尤指持枪] 抢劫 ‹person, bank›"
+        )
+        assertPinyinBody(
+            term: "the",
+            raw: "article [用于姓氏前] 哈布斯堡/邦廷一家 Hābùsībǎo/Bāngtíng yī jiā",
+            expected: "article [用于姓氏前] 哈布斯堡/邦廷一家"
+        )
+        assertPinyinBody(
+            term: "it",
+            raw: "pronoun [指时间、距离或天气] 现在是6点/今天是星期五 xiànzài shì 6 diǎn/jīntiān shì xīngqīwǔ",
+            expected: "pronoun [指时间、距离或天气] 现在是6点/今天是星期五"
+        )
+        assertPinyinBody(
+            term: "man",
+            raw: "noun [某地、某机构 从事某活动等的] 男子 nánzǐ",
+            expected: "noun [某地、某机构 从事某活动等的] 男子"
+        )
+    }
+
+    func testExpectedBehaviourKeepsPinyinForSplitGlossAfterBracketedSenseNote() {
+        let body = "exclamation [口语] 去吧, 他的书 qù ba , tā de shū"
+        assertPinyinBody(term: "go", raw: body, expected: body)
+    }
+
+    func testEdgeCaseMismatchedPinyinDigitsStayInTheBody() {
+        for (term, body) in [
+            ("make", "verb 跑1000米 pǎo yīqiān mǐ make away"),
+            ("age", "noun 百岁 1 suì"),
+        ] {
+            assertPinyinBody(term: term, raw: body, expected: body)
+        }
+    }
+
+    func testEdgeCaseBareEnglishArticleDoesNotCompletePinyin() {
+        for (term, body) in [
+            ("child", "noun 10岁 shí suì a child"),
+            ("ball", "verb 使结团 jié tuán a ball"),
+            ("ball", "verb 使结团 jié tuán A ball"),
+        ] {
+            assertPinyinBody(term: term, raw: body, expected: body)
+        }
+    }
+
     func testEdgeCaseMisdelimitedChineseSegmentKeepsPinyin() {
         let body = "好啦, 别怕 hǎo la , bié pà PHRASAL VERBS"
         assertPinyinBody(term: "come", raw: body, expected: body)

@@ -174,54 +174,75 @@ enum SystemDictionary {
         var cleaned = ""
         var retainedStart = body.startIndex
         for index in tokens.indices.dropLast() {
-            let previous = tokens[index]
-            guard previous.endIndex > retainedStart,
-                  let units = chineseUnitCount(ending: previous),
-                  let end = pinyinRunEnd(in: tokens[(index + 1)...], matching: units) else { continue }
-            cleaned += body[retainedStart..<previous.endIndex]
+            let chinese = tokens[index]
+            guard chinese.endIndex > retainedStart, let count = chineseUnitCount(ending: chinese) else { continue }
+            // Han in the previous token on the same line means a space splits the gloss. Keep the pinyin, which may
+            // transcribe all parts. Bracketed sense notes are never transcribed and do not count.
+            if index > tokens.startIndex, !chinese.contains(where: \.isNewline),
+               let preceding = tokens[index - 1].split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last,
+               preceding.last != "]",
+               preceding.range(of: hanCharacterPattern, options: .regularExpression) != nil {
+                continue
+            }
+            guard let end = pinyinRunEnd(in: tokens[(index + 1)...], matching: count, after: chinese) else { continue }
+            cleaned += body[retainedStart..<chinese.endIndex]
             retainedStart = end
         }
         cleaned += body[retainedStart...]
         return cleaned
     }
 
-    private static func chineseUnitCount(ending token: Substring) -> Int? {
-        var units = 0
-        var hasHan = false
+    private static func chineseUnitCount(ending token: Substring) -> (units: Int, digits: Int)? {
+        var han = 0
+        var digits = 0
         for character in token.reversed() {
             if character.isASCII, character.isNumber {
-                units += 1
+                digits += 1
             } else if chineseTextPunctuation.contains(character) {
                 continue
             } else if !character.isASCII,
                       String(character).range(of: hanCharacterPattern, options: .regularExpression) != nil {
-                units += 1
-                hasHan = true
+                han += 1
             } else {
                 // A Latin prefix can be part of the original gloss and its transcription.
-                if hasHan, String(character).range(of: #"\p{Latin}\p{M}*"#, options: .regularExpression) != nil {
+                if han > 0, String(character).range(of: #"\p{Latin}\p{M}*"#, options: .regularExpression) != nil {
                     return nil
                 }
                 break
             }
         }
-        return hasHan ? units : nil
+        return han > 0 ? (han + digits, digits) : nil
     }
 
-    private static func pinyinRunEnd(in tokens: ArraySlice<Substring>, matching units: Int) -> String.Index? {
-        var remaining = units
+    private static func pinyinRunEnd(in tokens: ArraySlice<Substring>, matching count: (units: Int, digits: Int),
+                                     after chinese: Substring) -> String.Index? {
+        var remaining = count.units
+        var remainingDigits = count.digits
         var hasMarkedLetter = false
         for index in tokens.indices {
             let token = tokens[index]
             if spacedASCIIPunctuation.contains(token) || fullWidthPinyinPunctuationEnd(in: token) == token.endIndex {
                 continue
             }
-            guard let pinyin = pinyinToken(in: token), pinyin.units <= remaining else { return nil }
+            guard let pinyin = pinyinToken(in: token), pinyin.units <= remaining,
+                  pinyin.digits <= remainingDigits else { return nil }
             remaining -= pinyin.units
+            remainingDigits -= pinyin.digits
             hasMarkedLetter = hasMarkedLetter || pinyin.hasMarkedLetter
             if remaining == 0 {
-                guard hasMarkedLetter else { return nil }
-                return confirmedPinyinEnd(pinyin.end, in: token, followedBy: tokens[(index + 1)...])
+                guard hasMarkedLetter, remainingDigits == 0,
+                      let candidateEnd = confirmedPinyinEnd(pinyin.end, in: token, followedBy: tokens[(index + 1)...]),
+                      let lastUnit = token[..<pinyin.end].lastIndex(where: { $0.isLetter || $0.isNumber }) else {
+                    return nil
+                }
+                let run = token.base[tokens[tokens.startIndex].startIndex..<candidateEnd]
+                let end = pinyinPunctuationEnd(in: run, after: token.index(after: lastUnit), matching: chinese)
+                if end < token.endIndex {
+                    let next = token[end]
+                    guard next != ".", next != "%", !next.isLetter,
+                          next.unicodeScalars.first?.properties.numericType != .decimal else { return nil }
+                }
+                return end
             }
             guard pinyin.end == token.endIndex else { return nil }
         }
@@ -257,6 +278,37 @@ enum SystemDictionary {
         return end
     }
 
+    private static func pinyinPunctuationEnd(in run: Substring, after unitsEnd: String.Index,
+                                             matching chinese: Substring) -> String.Index {
+        let trailing = run[unitsEnd...]
+        var openParentheses = 0
+        if trailing.contains(")") || trailing.contains("）") {
+            for character in run[..<unitsEnd] {
+                if character == "(" || character == "（" { openParentheses += 1 }
+                if character == ")" || character == "）", openParentheses > 0 { openParentheses -= 1 }
+            }
+        }
+
+        var end = unitsEnd
+        var punctuation = ""
+        for index in trailing.indices {
+            let character = trailing[index]
+            if character == " " { continue }
+            if character == "(" || character == "（" { openParentheses += 1 }
+            if character == ")" || character == "）" {
+                guard openParentheses > 0 else { break }
+                openParentheses -= 1
+            }
+            if fullWidthPinyinPunctuation.contains(character) { punctuation.append(character) }
+            // A balanced closer can belong to the transcription even without a full-width match.
+            let withoutClosers = punctuation.filter { $0 != "）" }
+            if withoutClosers.isEmpty || chinese.hasSuffix(punctuation) || chinese.hasSuffix(withoutClosers) {
+                end = trailing.index(after: index)
+            }
+        }
+        return end
+    }
+
     private static func fullWidthPinyinPunctuationEnd(in token: Substring) -> String.Index? {
         let rest = token.drop(while: fullWidthPinyinPunctuation.contains)
         guard rest.startIndex != token.startIndex else { return nil }
@@ -265,12 +317,14 @@ enum SystemDictionary {
         return rest.startIndex
     }
 
-    private static func pinyinToken(in token: Substring) -> (units: Int, hasMarkedLetter: Bool, end: String.Index)? {
-        guard !letteredSections.contains(token) else { return nil }
+    private static func pinyinToken(in token: Substring)
+        -> (units: Int, digits: Int, hasMarkedLetter: Bool, end: String.Index)? {
+        guard token != "a", token != "A", !letteredSections.contains(token) else { return nil }
         let stem = token.prefix {
             $0.isLetter || ($0.isASCII && $0.isNumber) || pinyinPartSeparators.contains($0)
         }
-        var units = stem.filter { $0.isASCII && $0.isNumber }.count
+        let digits = stem.filter { $0.isASCII && $0.isNumber }.count
+        var units = digits
         var hasMarkedLetter = false
         for part in stem.lowercased().split(whereSeparator: {
             pinyinPartSeparators.contains($0) || ($0.isASCII && $0.isNumber)
@@ -291,7 +345,7 @@ enum SystemDictionary {
         }
         guard units > 0 else { return nil }
         let end = fullWidthPinyinPunctuationEnd(in: token[stem.endIndex...]) ?? stem.endIndex
-        return (units, hasMarkedLetter, end)
+        return (units, digits, hasMarkedLetter, end)
     }
 
     private static func pinyinSyllableCount(_ letters: [Character]) -> Int? {
