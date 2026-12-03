@@ -1300,6 +1300,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         private var waiters: [CheckedContinuation<InstantSentenceTranslationResult?, Never>] = []
         private var translationTask: Task<Void, Never>?
         private var deadlineTask: Task<Void, Never>?
+        private var snapshotPacer = StreamingRefreshPacer()
+        private var snapshotDeliveryTask: Task<Void, Never>?
+        private var lastSnapshotDeliveryFinishedAt: ContinuousClock.Instant?
 
         init(
             id: Int, context: PanelRequestContext, plan: SentenceTranslationPolicy.Plan,
@@ -1369,8 +1372,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       state.receiveInstantSnapshot(translation) else { return }
                 progress.receivedText(at: receivedAt)
                 armDeadline()
-                onSnapshot(self)
+                paceSnapshotDelivery()
             }
+        }
+
+        private func paceSnapshotDelivery() {
+            switch snapshotPacer.requestUpdate(now: now(), lastUpdateFinishedAt: lastSnapshotDeliveryFinishedAt) {
+            case .updateNow:
+                cancelSnapshotDelivery()
+                deliverSnapshot()
+            case .scheduleUpdate(let deadline):
+                let sleep = sleepUntil
+                snapshotDeliveryTask = Task { [weak self] in
+                    guard !Task.isCancelled else { return }
+                    do { try await sleep(deadline) } catch { return }
+                    guard !Task.isCancelled, let self, !self.finished,
+                          self.snapshotPacer.consumeScheduledUpdate(at: deadline) else { return }
+                    self.snapshotDeliveryTask = nil
+                    self.deliverSnapshot()
+                }
+            case .keepScheduledUpdate:
+                break
+            }
+        }
+
+        private func deliverSnapshot() {
+            onSnapshot(self)
+            lastSnapshotDeliveryFinishedAt = now()
+        }
+
+        private func cancelSnapshotDelivery() {
+            snapshotDeliveryTask?.cancel()
+            snapshotDeliveryTask = nil
+            snapshotPacer.cancelScheduledUpdate()
         }
 
         private func receiveFinal(_ result: InstantSentenceTranslationResult) {
@@ -1404,6 +1438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !finished else { return }
             finished = true
             completedResult = result
+            cancelSnapshotDelivery()
             deadlineTask?.cancel()
             if cancellingTranslation { translationTask?.cancel() }
             deadlineTask = nil
@@ -1559,7 +1594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.subtitle = subtitle.text
             model.essentialSubtitle = subtitle.isEssential
             appendTruncationNote(source: context.source)
-            panel.refresh()
+            panel.refreshWhileStreaming()
         case .finished(let translation, let modelFailure):
             let status = modelFailure.map(SentenceTranslationPolicy.InstantSubtitleStatus.modelFailed) ?? .finished
             finishInstantSentenceCard(translation, stage: stage, status: status)
@@ -1640,7 +1675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         panel.model.refined = text
         publishStreamingCopy(text)
-        panel.refresh()
+        panel.refreshWhileStreaming()
     }
 
     private func handleSentenceModelFailure(_ subtitle: String, instantStage: SentenceInstantStage?) -> Bool {

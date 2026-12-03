@@ -66,11 +66,22 @@ enum HyMT2Prompt {
 }
 
 struct LocalSentenceTranslator: InstantSentenceTranslating {
-    private static let tokenisationTimeout: TimeInterval = 0.4
-
     let configuration: Result<LocalTranslationSettings.Configuration, InstantSentenceTranslationUnavailable>
     let server: any LocalTranslationServing
     let http: any LocalTranslationHTTP
+
+    // The first tokenisation after an idle unload needs time to reload the model.
+    private let tokenisationTimeout: TimeInterval
+
+    init(
+        configuration: Result<LocalTranslationSettings.Configuration, InstantSentenceTranslationUnavailable>,
+        server: any LocalTranslationServing, http: any LocalTranslationHTTP, tokenisationTimeout: TimeInterval = 5
+    ) {
+        self.configuration = configuration
+        self.server = server
+        self.http = http
+        self.tokenisationTimeout = tokenisationTimeout
+    }
 
     func translate(
         _ request: InstantSentenceRequest, deadline: ContinuousClock.Instant,
@@ -104,12 +115,10 @@ struct LocalSentenceTranslator: InstantSentenceTranslating {
         do {
             try Task.checkCancellation()
             let promptTokens = await promptTokenCount(for: message, connection: connection, deadline: deadline)
-                ?? Self.estimatedTokenCount(for: message)
             try Task.checkCancellation()
-            // Leave room for the chat template and require enough space for a useful reply.
-            let remaining = LocalServerCommand.contextSize - promptTokens - 64
-            guard remaining >= 64 else { return completed("", wasCutShort: true) }
-            let maxTokens = min(3 * promptTokens + 64, remaining)
+            guard let maxTokens = Self.outputTokenLimit(for: message, exactPromptTokens: promptTokens) else {
+                return completed("", wasCutShort: true)
+            }
             let request = try Self.chatRequest(connection: connection, message: message, maxTokens: maxTokens)
             var accumulated = ""
             for try await frame in http.frames(for: request) {
@@ -141,9 +150,9 @@ struct LocalSentenceTranslator: InstantSentenceTranslating {
     ) async -> Int? {
         struct Tokenisation: Decodable { let tokens: [Int] }
         let clock = ContinuousClock()
-        let limit = min(deadline, clock.now.advanced(by: .seconds(Self.tokenisationTimeout)))
+        let limit = min(deadline, clock.now.advanced(by: .seconds(tokenisationTimeout)))
         guard clock.now < limit else { return nil }
-        var request = connection.request(path: "/tokenize", timeout: Self.tokenisationTimeout)
+        var request = connection.request(path: "/tokenize", timeout: tokenisationTimeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         guard let body = try? JSONSerialization.data(withJSONObject: ["content": message]) else { return nil }
@@ -173,6 +182,17 @@ struct LocalSentenceTranslator: InstantSentenceTranslating {
             complete.finish()
         }
         return clock.now < limit ? count : nil
+    }
+
+    private static func outputTokenLimit(for message: String, exactPromptTokens: Int?) -> Int? {
+        let contextBudget = LocalServerCommand.contextSize - 64 // Reserve space for the chat template.
+        if let exactPromptTokens {
+            let remaining = contextBudget - exactPromptTokens
+            guard remaining >= 64 else { return nil }
+            return min(3 * exactPromptTokens + 64, remaining)
+        }
+        // The server enforces the context when the prompt count is estimated.
+        return min(3 * estimatedTokenCount(for: message) + 64, contextBudget)
     }
 
     private static func estimatedTokenCount(for message: String) -> Int {

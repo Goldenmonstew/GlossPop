@@ -136,6 +136,15 @@ final class LocalSentenceTranslatorTests: XCTestCase {
     }
 
     @MainActor
+    func testTokenisationAfterFourHundredMillisecondsUsesTheExactOutputBound() async throws {
+        let input = InstantSentenceRequest(text: "Hello.", sourceLanguage: nil, targetCode: "fr")
+        try await assertOutputBound(for: input, maxTokens: 364) { _ in
+            try await Task.sleep(for: .milliseconds(450))
+            return try Self.tokenResponse(count: 100)
+        }
+    }
+
+    @MainActor
     func testFailedAndInvalidTokenisationUseTheMixedTextEstimate() async throws {
         let input = InstantSentenceRequest(text: "Hello 中文.\r\n", sourceLanguage: nil, targetCode: "fr")
         let header = try XCTUnwrap(HyMT2Prompt.message(for: .init(text: "", sourceLanguage: nil, targetCode: "fr")))
@@ -147,19 +156,45 @@ final class LocalSentenceTranslatorTests: XCTestCase {
 
     @MainActor
     func testLateTokenisationDoesNotDelayStreamingBeyondTheProbeDeadline() async throws {
-        let input = InstantSentenceRequest(text: "Hello.", sourceLanguage: nil, targetCode: "fr")
-        let prompt = try XCTUnwrap(HyMT2Prompt.message(for: input))
-        let estimatedTokens = (prompt.utf8.count + 2) / 3
-        let cancelled = XCTestExpectation(description: "Late tokenisation cancelled")
-        try await assertOutputBound(for: input, maxTokens: 3 * estimatedTokens + 64) { _ in
-            await withTaskCancellationHandler {
-                try? await Task.sleep(for: .seconds(60))
+        try await assertLateTokenisationUsesEstimate(tokenisationTimeout: 0.05)
+    }
+
+    @MainActor
+    func testTranslationDeadlineLimitsTokenisation() async throws {
+        try await assertLateTokenisationUsesEstimate(tokenisationTimeout: 0.3, deadlineAfter: .milliseconds(100))
+    }
+
+    @MainActor
+    func testCancellingTranslationCancelsTokenisationWithoutStartingAStream() async {
+        let probed = XCTestExpectation(description: "Prompt tokenisation started")
+        let cancelled = XCTestExpectation(description: "Prompt tokenisation cancelled")
+        let finished = XCTestExpectation(description: "Translation finished")
+        let http = StubLocalTranslationHTTP(tokenisation: { _ in
+            try await withTaskCancellationHandler {
+                probed.fulfill()
+                try await Task.sleep(for: .milliseconds(350))
+                return try Self.tokenResponse(count: 100)
             } onCancel: {
                 cancelled.fulfill()
             }
-            return try Self.tokenResponse(count: 1)
+        }, response: { _ in
+            XCTFail("A cancelled translation requested a stream")
+            return []
+        })
+        let translator = makeTranslator(server: StubTranslationServing(), http: http)
+        let input = InstantSentenceRequest(text: "Hello.", sourceLanguage: nil, targetCode: "fr")
+        let translation = Task {
+            let result = await translator.translate(
+                input, deadline: ContinuousClock().now.advanced(by: .seconds(2)), onEvent: { _ in }
+            )
+            XCTAssertEqual(result, .unavailable(.localRequestFailed, sourceCode: nil, targetCode: "fr"))
+            finished.fulfill()
         }
-        let stopped = await XCTWaiter.fulfillment(of: [cancelled], timeout: 1)
+        defer { translation.cancel() }
+        let started = await XCTWaiter.fulfillment(of: [probed], timeout: 0.25)
+        XCTAssertEqual(started, .completed)
+        translation.cancel()
+        let stopped = await XCTWaiter.fulfillment(of: [cancelled, finished], timeout: 0.25)
         XCTAssertEqual(stopped, .completed)
     }
 
@@ -171,12 +206,19 @@ final class LocalSentenceTranslatorTests: XCTestCase {
         try await assertOutputBound(for: input, maxTokens: 4_189) { _ in
             try Self.tokenResponse(count: 1_375)
         }
-        let header = try XCTUnwrap(HyMT2Prompt.message(for: .init(
-            text: "", sourceLanguage: input.sourceLanguage, targetCode: input.targetCode
-        )))
-        let headerTokens = 2 * (header.count - 2) + 1
-        let remaining = LocalServerCommand.contextSize - 6_000 - headerTokens - 64
-        try await assertOutputBound(for: input, maxTokens: remaining) { _ in throw URLError(.badServerResponse) }
+        try await assertOutputBound(for: input, maxTokens: LocalServerCommand.contextSize - 64) { _ in
+            throw URLError(.badServerResponse)
+        }
+    }
+
+    @MainActor
+    func testFourThousandChineseCharactersStartAStreamWhenTokenisationFails() async throws {
+        let input = InstantSentenceRequest(
+            text: String(repeating: "语", count: 4_000), sourceLanguage: Locale.Language(identifier: "zh"), targetCode: "fr"
+        )
+        try await assertOutputBound(for: input, maxTokens: LocalServerCommand.contextSize - 64) { _ in
+            throw URLError(.badServerResponse)
+        }
     }
 
     @MainActor
@@ -260,15 +302,20 @@ final class LocalSentenceTranslatorTests: XCTestCase {
     }
 
     @MainActor
-    private func makeTranslator(server: StubTranslationServing, http: StubLocalTranslationHTTP) -> LocalSentenceTranslator {
+    private func makeTranslator(
+        server: StubTranslationServing, http: StubLocalTranslationHTTP, tokenisationTimeout: TimeInterval? = nil
+    ) -> LocalSentenceTranslator {
         let directory = FileManager.default.temporaryDirectory
-        return LocalSentenceTranslator(
-            configuration: .success(.init(
-                model: directory.appendingPathComponent("translation.gguf"),
-                executable: directory.appendingPathComponent("llama-server")
-            )),
-            server: server, http: http
-        )
+        let configuration: Result<LocalTranslationSettings.Configuration, InstantSentenceTranslationUnavailable> = .success(.init(
+            model: directory.appendingPathComponent("translation.gguf"),
+            executable: directory.appendingPathComponent("llama-server")
+        ))
+        if let tokenisationTimeout {
+            return LocalSentenceTranslator(
+                configuration: configuration, server: server, http: http, tokenisationTimeout: tokenisationTimeout
+            )
+        }
+        return LocalSentenceTranslator(configuration: configuration, server: server, http: http)
     }
 
     private static func tokenResponse(count: Int) throws -> Data {
@@ -276,8 +323,34 @@ final class LocalSentenceTranslatorTests: XCTestCase {
     }
 
     @MainActor
+    private func assertLateTokenisationUsesEstimate(
+        tokenisationTimeout: TimeInterval, deadlineAfter: Duration = .seconds(2),
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let input = InstantSentenceRequest(text: "Hello.", sourceLanguage: nil, targetCode: "fr")
+        let prompt = try XCTUnwrap(HyMT2Prompt.message(for: input), file: file, line: line)
+        let estimatedTokens = (prompt.utf8.count + 2) / 3
+        let cancelled = XCTestExpectation(description: "Late tokenisation cancelled")
+        try await assertOutputBound(
+            for: input, maxTokens: 3 * estimatedTokens + 64, tokenisationTimeout: tokenisationTimeout,
+            deadlineAfter: deadlineAfter, completionTimeout: 0.25, file: file, line: line
+        ) { _ in
+            try await withTaskCancellationHandler {
+                try await Task.sleep(for: .milliseconds(350))
+                return try Self.tokenResponse(count: 1)
+            } onCancel: {
+                cancelled.fulfill()
+            }
+        }
+        let stopped = await XCTWaiter.fulfillment(of: [cancelled], timeout: 0.25)
+        XCTAssertEqual(stopped, .completed, file: file, line: line)
+    }
+
+    @MainActor
     private func assertOutputBound(
-        for input: InstantSentenceRequest, maxTokens: Int?, file: StaticString = #filePath, line: UInt = #line,
+        for input: InstantSentenceRequest, maxTokens: Int?, tokenisationTimeout: TimeInterval? = nil,
+        deadlineAfter: Duration = .seconds(2), completionTimeout: TimeInterval = 2,
+        file: StaticString = #filePath, line: UInt = #line,
         tokenisation: @escaping @Sendable (URLRequest) async throws -> Data
     ) async throws {
         let prompt = try XCTUnwrap(HyMT2Prompt.message(for: input), file: file, line: line)
@@ -290,6 +363,7 @@ final class LocalSentenceTranslatorTests: XCTestCase {
             XCTAssertEqual(request.httpMethod, "POST", file: file, line: line)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer example", file: file, line: line)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json", file: file, line: line)
+            XCTAssertEqual(request.timeoutInterval, tokenisationTimeout ?? 5, file: file, line: line)
             let body = try XCTUnwrap(request.httpBody, file: file, line: line)
             let json = try JSONDecoder().decode([String: String].self, from: body)
             XCTAssertEqual(json, ["content": prompt], file: file, line: line)
@@ -306,11 +380,13 @@ final class LocalSentenceTranslatorTests: XCTestCase {
             return [.delta("Bonjour."), .done]
         })
         let source = input.sourceLanguage.map(TargetLanguage.displayCode)
-        let translator = makeTranslator(server: StubTranslationServing(), http: http)
+        let translator = makeTranslator(
+            server: StubTranslationServing(), http: http, tokenisationTimeout: tokenisationTimeout
+        )
         let finished = XCTestExpectation(description: "Translation finished")
         let translation = Task {
             let result = await translator.translate(
-                input, deadline: ContinuousClock().now.advanced(by: .seconds(2))
+                input, deadline: ContinuousClock().now.advanced(by: deadlineAfter)
             ) { await events.append($0) }
             let expected: InstantSentenceTranslationResult = maxTokens == nil
                 ? .unavailable(.localRequestFailed, sourceCode: source, targetCode: "fr")
@@ -319,7 +395,7 @@ final class LocalSentenceTranslatorTests: XCTestCase {
             finished.fulfill()
         }
         defer { translation.cancel() }
-        let received = await XCTWaiter.fulfillment(of: [probed, finished], timeout: 2)
+        let received = await XCTWaiter.fulfillment(of: [probed, finished], timeout: completionTimeout)
         XCTAssertEqual(received, .completed, file: file, line: line)
     }
 }

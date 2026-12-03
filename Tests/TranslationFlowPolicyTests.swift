@@ -687,6 +687,166 @@ final class SentenceInstantStageTests: XCTestCase {
     }
 
     @MainActor
+    func testExpectedBehaviourSnapshotBurstDeliversFirstAndLatestWhileProgressTracksEverySnapshot() async {
+        let clock = ManualInstantClock()
+        let initialDeadline = clock.now.advanced(by: .seconds(10))
+        let firstSnapshotAt = clock.now.advanced(by: .milliseconds(1))
+        let deliveryAt = firstSnapshotAt.advanced(by: .milliseconds(80))
+        let scheduled = XCTestExpectation(description: "Deferred snapshot scheduled")
+        scheduled.assertForOverFulfill = true
+        let delivered = XCTestExpectation(description: "Deferred snapshot delivered")
+        var presentations: [SentenceTranslationPolicy.Presentation] = []
+        let (stage, events) = makeStreamingStage(clock: clock, sleepUntil: { deadline in
+            if deadline < initialDeadline {
+                XCTAssertEqual(deadline, deliveryAt)
+                scheduled.fulfill()
+            }
+            try await clock.sleep(until: deadline)
+        }) { stage in
+            presentations.append(stage.state.presentation)
+            if presentations.count == 1 {
+                clock.advance(by: .milliseconds(30))
+            } else if presentations.count == 2 {
+                XCTAssertEqual(clock.now, deliveryAt)
+                delivered.fulfill()
+            }
+        }
+        defer {
+            stage.stop()
+            events.finish()
+        }
+
+        let firstPresentation = SentenceTranslationPolicy.Presentation.streaming(Self.partial, modelPending: false)
+        XCTAssertEqual(stage.progress.deadline, initialDeadline)
+        clock.advance(by: clock.now.duration(to: firstSnapshotAt))
+        await send(.snapshot(Self.partial), to: events)
+        XCTAssertEqual(presentations, [firstPresentation])
+        XCTAssertEqual(stage.progress.firstTextAt, firstSnapshotAt)
+        XCTAssertEqual(stage.progress.deadline, firstSnapshotAt.advanced(by: .seconds(10)))
+
+        for translation in [
+            InstantSentenceTranslation(text: "Le train arrive", sourceCode: "auto", targetCode: "fr"),
+            Self.complete
+        ] {
+            clock.advance(by: .milliseconds(10))
+            await send(.snapshot(translation), to: events)
+            XCTAssertEqual(presentations, [firstPresentation])
+            XCTAssertEqual(stage.state.presentation, .streaming(translation, modelPending: false))
+            XCTAssertEqual(stage.progress.firstTextAt, firstSnapshotAt)
+            XCTAssertEqual(stage.progress.deadline, clock.now.advanced(by: .seconds(10)))
+        }
+
+        let pacingStarted = await XCTWaiter.fulfillment(of: [scheduled], timeout: 1)
+        XCTAssertEqual(pacingStarted, .completed)
+        clock.advance(by: clock.now.duration(to: deliveryAt))
+        let pacingEnded = await XCTWaiter.fulfillment(of: [delivered], timeout: 1)
+        XCTAssertEqual(pacingEnded, .completed)
+        XCTAssertEqual(presentations, [firstPresentation, .streaming(Self.complete, modelPending: false)])
+    }
+
+    @MainActor
+    func testExpectedBehaviourSnapshotAfterTheGapIsDeliveredImmediately() async {
+        let clock = ManualInstantClock()
+        var presentations: [SentenceTranslationPolicy.Presentation] = []
+        let (stage, events) = makeStreamingStage(clock: clock) { stage in
+            presentations.append(stage.state.presentation)
+        }
+        defer {
+            stage.stop()
+            events.finish()
+        }
+
+        await send(.snapshot(Self.partial), to: events)
+        XCTAssertEqual(presentations, [.streaming(Self.partial, modelPending: false)])
+        clock.advance(by: .milliseconds(51))
+        await send(.snapshot(Self.complete), to: events)
+        XCTAssertEqual(presentations, [
+            .streaming(Self.partial, modelPending: false),
+            .streaming(Self.complete, modelPending: false)
+        ])
+    }
+
+    @MainActor
+    func testExpectedBehaviourFinalResultCancelsDeferredSnapshot() async {
+        await assertDeferredSnapshotCancellation(when: .finalResult)
+    }
+
+    @MainActor
+    func testExpectedBehaviourStoppingTheStageCancelsDeferredSnapshot() async {
+        await assertDeferredSnapshotCancellation(when: .stop)
+    }
+
+    @MainActor
+    func testExpectedBehaviourTimeoutCancelsDeferredSnapshot() async {
+        await assertDeferredSnapshotCancellation(when: .timeout)
+    }
+
+    private enum StageEnding {
+        case finalResult, stop, timeout
+    }
+
+    @MainActor
+    private func assertDeferredSnapshotCancellation(when ending: StageEnding) async {
+        let clock = ManualInstantClock()
+        let deliveryAt = clock.now.advanced(by: .milliseconds(50))
+        let scheduled = XCTestExpectation(description: "Deferred snapshot scheduled")
+        let cancelled = XCTestExpectation(description: "Deferred snapshot cancelled")
+        var presentations: [SentenceTranslationPolicy.Presentation] = []
+        let (stage, events) = makeStreamingStage(clock: clock, sleepUntil: { deadline in
+            guard deadline == deliveryAt else {
+                try await clock.sleep(until: deadline)
+                return
+            }
+            scheduled.fulfill()
+            // Hold the delivery asleep while the stage's idle deadline expires.
+            do {
+                try await clock.sleep(until: deadline.advanced(by: .seconds(60)))
+            } catch {
+                cancelled.fulfill()
+            }
+        }) { stage in
+            presentations.append(stage.state.presentation)
+        }
+        defer {
+            stage.stop()
+            events.finish()
+        }
+
+        await send(.serverReady, to: events)
+        await send(.snapshot(Self.partial), to: events)
+        clock.advance(by: .milliseconds(10))
+        await send(.snapshot(Self.complete), to: events)
+        let pacingStarted = await XCTWaiter.fulfillment(of: [scheduled], timeout: 1)
+        XCTAssertEqual(pacingStarted, .completed)
+        XCTAssertEqual(presentations, [.streaming(Self.partial, modelPending: false)])
+
+        let expected: InstantSentenceTranslationResult?
+        switch ending {
+        case .finalResult:
+            expected = .translated(Self.complete)
+            events.finish()
+        case .stop:
+            expected = nil
+            stage.stop()
+        case .timeout:
+            expected = .unavailable(.localRequestFailed, sourceCode: nil, targetCode: "fr")
+            clock.advance(by: clock.now.duration(to: stage.progress.deadline))
+        }
+
+        let finished = XCTestExpectation(description: "Sentence stage finished")
+        let request = Task {
+            let result = await stage.result()
+            XCTAssertEqual(result, expected)
+            finished.fulfill()
+        }
+        defer { request.cancel() }
+        let terminated = await XCTWaiter.fulfillment(of: [finished, cancelled], timeout: 1)
+        XCTAssertEqual(terminated, .completed)
+        XCTAssertEqual(stage.completedResult, expected)
+        XCTAssertEqual(presentations, [.streaming(Self.partial, modelPending: false)])
+    }
+
+    @MainActor
     private func assertShortLocalTranslation(snapshot: InstantSentenceTranslation?, beforeWaiting: Bool) async {
         let translation = InstantSentenceTranslation(text: "Le train arrive bientôt.", sourceCode: "auto", targetCode: "fr")
         let expected = InstantSentenceTranslationResult.translated(translation)
@@ -853,11 +1013,47 @@ final class SentenceInstantStageTests: XCTestCase {
     }
 
     private static let partial = InstantSentenceTranslation(text: "Le train", sourceCode: "auto", targetCode: "fr")
+    private static let complete = InstantSentenceTranslation(
+        text: "Le train arrive bientôt.", sourceCode: "auto", targetCode: "fr"
+    )
+    private typealias StageEvents = AsyncStream<(InstantSentenceEvent, XCTestExpectation)>
+
+    @MainActor
+    private func makeStreamingStage(
+        clock: ManualInstantClock,
+        sleepUntil: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
+        onSnapshot: @escaping @MainActor (AppDelegate.SentenceInstantStage) -> Void
+    ) -> (AppDelegate.SentenceInstantStage, StageEvents.Continuation) {
+        let (events, send) = StageEvents.makeStream()
+        let complete = Self.complete
+        let translator = StubInstantTranslator { onEvent in
+            for await (event, received) in events {
+                await onEvent(event)
+                received.fulfill()
+            }
+            return .translated(complete)
+        }
+        let stage = makeLocalStage(
+            mode: .offlineOnly, translator: translator, clock: clock, startedAt: clock.now,
+            sleepUntil: sleepUntil, onSnapshot: onSnapshot
+        )
+        return (stage, send)
+    }
+
+    @MainActor
+    private func send(_ event: InstantSentenceEvent, to events: StageEvents.Continuation) async {
+        let received = XCTestExpectation(description: "Stage event processed")
+        events.yield((event, received))
+        let processed = await XCTWaiter.fulfillment(of: [received], timeout: 1)
+        XCTAssertEqual(processed, .completed)
+    }
 
     @MainActor
     private func makeLocalStage(
         mode: SentenceTranslationMode, translator: any InstantSentenceTranslating,
-        clock: ManualInstantClock, startedAt: ContinuousClock.Instant
+        clock: ManualInstantClock, startedAt: ContinuousClock.Instant,
+        sleepUntil: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
+        onSnapshot: @escaping @MainActor (AppDelegate.SentenceInstantStage) -> Void = { _ in }
     ) -> AppDelegate.SentenceInstantStage {
         let context = PanelRequestContext(
             cardID: UUID(), source: "The train will arrive soon.", kind: .sentence,
@@ -867,7 +1063,13 @@ final class SentenceInstantStageTests: XCTestCase {
             id: 1, context: context, plan: SentenceTranslationPolicy.plan(mode: mode),
             request: .init(text: context.source, sourceLanguage: nil, targetCode: context.targetLanguage),
             engine: .localModel, translator: translator, deadline: startedAt.advanced(by: .seconds(10)),
-            now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) }
+            now: { clock.now }, sleepUntil: { deadline in
+                if let sleepUntil {
+                    try await sleepUntil(deadline)
+                } else {
+                    try await clock.sleep(until: deadline)
+                }
+            }, onSnapshot: onSnapshot
         )
     }
 

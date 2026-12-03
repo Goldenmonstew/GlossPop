@@ -231,6 +231,10 @@ final class TranslatePanelController {
     private let monitorsDismissal: Bool
     private var monitors: [Any] = []
     private var escTap: EscEventTap?
+    private let streamingRefreshClock = ContinuousClock()
+    private var streamingRefreshPacer = StreamingRefreshPacer()
+    private var streamingRefreshTask: Task<Void, Never>?
+    private var lastStreamingResizeFinishedAt: ContinuousClock.Instant?
 
     init(speech: SpeechController<CardSpeechID>? = nil, monitorsDismissal: Bool = true) {
         self.speech = speech
@@ -240,6 +244,7 @@ final class TranslatePanelController {
 
     /// First show for a request: set the model fields, then call this.
     func present() {
+        cancelStreamingRefresh()
         model.compact = PanelConfig.compact   // pick up the Settings toggle for each new card
         let panel = panelInstance()
         resize(anchorTop: false)
@@ -248,13 +253,49 @@ final class TranslatePanelController {
         if monitorsDismissal { installDismissMonitors() }
     }
 
-    /// After mutating the model during streaming — resizes keeping the top edge fixed.
-    func refresh() { resize(anchorTop: true) }
+    /// Resizes immediately, keeping the top edge fixed.
+    func refresh() {
+        cancelStreamingRefresh()
+        resize(anchorTop: true)
+    }
+
+    func refreshWhileStreaming() {
+        guard isVisible else { return }
+        let clock = streamingRefreshClock
+        switch streamingRefreshPacer.requestUpdate(now: clock.now, lastUpdateFinishedAt: lastStreamingResizeFinishedAt) {
+        case .updateNow:
+            cancelStreamingRefresh()
+            resizeWhileStreaming()
+        case .scheduleUpdate(let deadline):
+            streamingRefreshTask = Task { @MainActor [weak self] in
+                do { try await clock.sleep(until: deadline) } catch { return }
+                guard !Task.isCancelled, let self,
+                      self.streamingRefreshPacer.consumeScheduledUpdate(at: deadline) else { return }
+                self.streamingRefreshTask = nil
+                guard self.isVisible else { return }
+                self.resizeWhileStreaming()
+            }
+        case .keepScheduledUpdate:
+            break
+        }
+    }
+
+    private func cancelStreamingRefresh() {
+        streamingRefreshTask?.cancel()
+        streamingRefreshTask = nil
+        streamingRefreshPacer.cancelScheduledUpdate()
+    }
+
+    private func resizeWhileStreaming() {
+        resize(anchorTop: true)
+        lastStreamingResizeFinishedAt = streamingRefreshClock.now
+    }
 
     /// Dev aid (--demo-card): keep the card up while screenshots are taken — no dismiss monitors.
     func disarmDismissForDemo() { removeMonitors() }
 
     func dismiss() {
+        cancelStreamingRefresh()
         speech?.stop()
         model.speechActions.invalidate()
         removeMonitors()
