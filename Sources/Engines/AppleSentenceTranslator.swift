@@ -128,41 +128,54 @@ struct AppleSentenceTranslator: SystemSentenceTranslating {
                 query: { await Self.queryAvailability(from: source, to: target) },
                 sleep: { try await Task.sleep(for: $0) }
             )
-            if let reason = Self.reasonForUnavailablePair(status) {
+            if let reason = status.unavailabilityReason {
                 return .unavailable(reason, sourceCode: sourceCode, targetCode: targetCode)
             }
 
-            try Task.checkCancellation()
-            // An installed-source session cannot prompt for a download.
-            let session: TranslationSession
-            if #available(macOS 26.4, *) {
-                session = TranslationSession(installedSource: source, target: target, preferredStrategy: .lowLatency)
-            } else {
-                session = TranslationSession(installedSource: source, target: target)
-            }
-            // The session supports cancellation while a translation is suspended.
-            nonisolated(unsafe) let cancellableSession = session
-            let response = try await withTaskCancellationHandler {
-                try Task.checkCancellation()
-                return try await session.translate(request.text)
-            } onCancel: {
-                Task.detached { cancellableSession.cancel() }
-            }
-            let text = response.targetText
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .unavailable(.translationFailed, sourceCode: sourceCode, targetCode: targetCode)
-            }
-            return .translated(InstantSentenceTranslation(text: text, sourceCode: sourceCode, targetCode: targetCode))
+            return try await Self.translateOnce(
+                request.text, from: source, to: target, sourceCode: sourceCode, targetCode: targetCode
+            )
         } catch {
-            // A pack can be removed after the first check.
-            if !Task.isCancelled {
-                let currentStatus = await Self.queryAvailability(from: source, to: target)
-                if let reason = Self.reasonForUnavailablePair(currentStatus) {
-                    return .unavailable(reason, sourceCode: sourceCode, targetCode: targetCode)
+            // A pack can briefly appear missing after preflight fails. Retry only if it reappears.
+            return await LanguageAvailabilityCheck.recoverTranslationFailure(
+                sourceCode: sourceCode, targetCode: targetCode,
+                query: { await Self.queryAvailability(from: source, to: target) },
+                sleep: { try await Task.sleep(for: $0) },
+                retry: {
+                    try await Self.translateOnce(
+                        request.text, from: source, to: target, sourceCode: sourceCode, targetCode: targetCode
+                    )
                 }
-            }
+            )
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private static func translateOnce(
+        _ sourceText: String, from source: Locale.Language, to target: Locale.Language,
+        sourceCode: String, targetCode: String
+    ) async throws -> InstantSentenceTranslationResult {
+        try Task.checkCancellation()
+        // An installed-source session cannot prompt for a download.
+        let session: TranslationSession
+        if #available(macOS 26.4, *) {
+            session = TranslationSession(installedSource: source, target: target, preferredStrategy: .lowLatency)
+        } else {
+            session = TranslationSession(installedSource: source, target: target)
+        }
+        // The session supports cancellation while a translation is suspended.
+        nonisolated(unsafe) let cancellableSession = session
+        let response = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await session.translate(sourceText)
+        } onCancel: {
+            Task.detached { cancellableSession.cancel() }
+        }
+        let text = response.targetText
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .unavailable(.translationFailed, sourceCode: sourceCode, targetCode: targetCode)
         }
+        return .translated(InstantSentenceTranslation(text: text, sourceCode: sourceCode, targetCode: targetCode))
     }
 
     private static func detectLanguage(in request: SystemSentenceTranslationRequest) -> Locale.Language? {
@@ -193,17 +206,6 @@ struct AppleSentenceTranslator: SystemSentenceTranslating {
         case .supported: return .notInstalled
         case .unsupported: return .unsupported
         @unknown default: return .unknown
-        }
-    }
-
-    private static func reasonForUnavailablePair(
-        _ status: LanguageAvailabilityCheck.Status
-    ) -> InstantSentenceTranslationUnavailable? {
-        switch status {
-        case .installed: return nil
-        case .notInstalled: return .languageNotDownloaded
-        case .unsupported: return .unsupportedPair
-        case .unknown: return .translationFailed
         }
     }
 }
