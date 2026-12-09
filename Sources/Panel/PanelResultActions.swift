@@ -7,6 +7,10 @@ struct PanelRequestContext: Equatable, Sendable {
     let kind: InputKind
     let sourceLanguage: String
     let targetLanguage: String
+    /// The recogniser's guess at the source language when it was not confident enough to report one
+    /// (`sourceLanguage` is "auto"). It only chooses the voice for the source text; routing, vocabulary
+    /// and subtitles keep "auto".
+    var likelySourceLanguage: String? = nil
 }
 
 struct PanelResultPayload: Equatable, Sendable {
@@ -22,6 +26,8 @@ enum ResultCardEvent: Equatable, Sendable {
     case toggleSpeech(CardSpeechRequest)
     /// A word of the tokenised side: stop it if it is speaking, otherwise read it in context.
     case tapWord(cardID: UUID, side: PassageSide, run: Int)
+    /// The footer link: open the card's Cambridge Dictionary page in the browser.
+    case openDictionary(cardID: UUID)
 }
 
 enum PanelResultActionOutcome: Equatable {
@@ -33,6 +39,7 @@ enum PanelResultActionOutcome: Equatable {
 enum PanelResultActionError: LocalizedError, Equatable {
     case copyFailed
     case clipboardRestoreFailed
+    case openDictionaryFailed
 
     var errorDescription: String? {
         switch self {
@@ -42,6 +49,8 @@ enum PanelResultActionError: LocalizedError, Equatable {
             return String(
                 localized: "The previous clipboard contents could not be restored."
             )
+        case .openDictionaryFailed:
+            return String(localized: "The page could not be opened in your browser.")
         }
     }
 }
@@ -206,10 +215,20 @@ enum PanelResultActionPerformer {
                 )
             )
 
-        case .toggleSpeech, .tapWord:
-            // Speech belongs to the speech controller, not to the clipboard and vocabulary actions.
+        case .toggleSpeech, .tapWord, .openDictionary:
+            // Speech belongs to the speech controller and the link to `openDictionary`, not to the
+            // clipboard and vocabulary actions.
             return .ignored
         }
+    }
+
+    /// Opens the current card's dictionary page with `open`. Returns false, opening nothing, for another
+    /// card or a card without a link; throws when `open` fails. `open` has no default, so a test can never
+    /// reach a real browser.
+    static func openDictionary(_ cardID: UUID, currentCardID: UUID?, link: URL?, open: (URL) -> Bool) throws -> Bool {
+        guard cardID == currentCardID, let link else { return false }
+        guard open(link) else { throw PanelResultActionError.openDictionaryFailed }
+        return true
     }
 }
 
@@ -256,7 +275,7 @@ struct PasteboardSnapshot {
 extension ResultCardEvent {
     var cardID: UUID {
         switch self {
-        case let .copy(cardID), let .setSaved(cardID, _):
+        case let .copy(cardID), let .setSaved(cardID, _), let .openDictionary(cardID):
             return cardID
         case let .toggleSpeech(request):
             return request.id.cardID

@@ -137,8 +137,8 @@ extension AnthropicCompatibleEngine: StructuredRefineEngine {
         ]
         let request = try makeRequest(messages: messages, stream: false)
 
-        // Match the existing OpenAI-compatible path: retry one transient network, 5xx, malformed JSON or
-        // empty structured result, but never retry deterministic 4xx responses or cancellation.
+        // Match the existing OpenAI-compatible path: retry one non-timeout network error, 5xx, malformed
+        // JSON or empty structured result, but never retry deterministic 4xx responses, timeouts or cancellation.
         var lastError: any Error = RefineError.malformedStructuredResponse
         for _ in 0..<2 {
             try Task.checkCancellation()
@@ -201,6 +201,8 @@ extension AnthropicCompatibleEngine: StructuredRefineEngine {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
                 throw CancellationError()
+            } catch let error as URLError where error.code == .timedOut {
+                throw error
             } catch {
                 lastError = error
             }

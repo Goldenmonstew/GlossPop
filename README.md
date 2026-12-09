@@ -42,6 +42,7 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 - Select text in any app → press **⌃⌘T** → the panel pops up near your cursor.
 - **Esc** or click away to dismiss. The selection in the source app stays intact.
 - Open **Settings…** from the menu-bar icon to choose the target language, output mode, and translation engine.
+- On a card for an English word or phrase (including phrasal verbs such as *give up*, and words the system dictionary does not have), the ↗ button looks it up in the Cambridge Dictionary in your browser.
 
 ## Personal vocabulary (v1.1)
 
@@ -51,9 +52,9 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 
 ## Pronunciation (v1.3)
 
-- **Word cards** show the British and American transcriptions with a speaker button for each. Words that change pronunciation with their part of speech (*record*, *present*, *content*…) list every reading separately. Transcriptions come from the macOS system dictionary.
-- **Sentence cards** read the foreign-language side aloud from the footer speaker and highlight each word as it is spoken. Tap any word to hear it on its own (for text of up to 240 words). English words with more than one reading are pronounced according to their role in the sentence wherever the context settles it.
-- Settings ▸ *Pronunciation* chooses the English accent and the speaking speed, and can read words or sentences aloud automatically.
+- **Word cards** show the British and American transcriptions with a speaker button for each, or only the accent you choose. Words that change pronunciation with their part of speech (*record*, *present*, *content*…) list every reading separately. Transcriptions come from the macOS system dictionary, and the speaker buttons pronounce the headword from them, so loanwords and names such as *Ibiza* or *Nehru* follow the dictionary rather than a guess from the spelling. Dish names, brands and personal names met in English text (*paella*, *Merriam*, *biryani*) are read and translated as English.
+- **Sentence cards** read the original text aloud from the footer speaker as soon as the card appears, without waiting for the translation, and highlight each word as it is spoken. Tap any word of the original to hear it on its own (for text of up to 240 words). English words with more than one reading are pronounced according to their role in the sentence wherever the context settles it.
+- Settings ▸ *Pronunciation* chooses which accents word cards show (British, American or both) and the speaking speed, and can read words or sentences aloud automatically. With one accent shown, all English is read in it; with both, *English accent* chooses the one used for reading aloud.
 - Speech uses the voices already installed on your Mac, so it works offline and for any language that has a system voice. Better-sounding voices can be downloaded in System Settings.
 
 ## Translate sentences without a cloud model (v1.3)
@@ -90,6 +91,7 @@ When the endpoint is a cloud/relay host, the panel's footer is badged **“cloud
 
 - **Zero clipboard by default**, and the word/phrase path can run fully offline (macOS system dictionary). None of your selected text is ever sent to a cloud host until you configure one and confirm it once via **Check compatibility**; that check reads no selection, clipboard, history or vocabulary, sends only its disclosed built-in sample text and prompts, and never sends or assesses your custom prompts. Fetching the model list contacts the endpoint with the API key entered for that endpoint and sends no text. If an endpoint redirects to a different address (another host, port or scheme), GlossPop refuses to follow it, so neither your key nor your text reaches that address.
 - **On-device features stay on your Mac.** Pronunciation, the macOS instant engine and the local translation model send nothing over the network. The local model's `llama-server` listens on the loopback interface only and is protected by a random key created for each launch. GlossPop never downloads a model or llama.cpp for you.
+- **Cambridge Dictionary links.** The ↗ button opens the word or phrase on dictionary.cambridge.org in your browser, and only when you click it; GlossPop itself never contacts the site.
 - The optional Tier-2 “synthetic copy” fallback (for apps that don't expose selection, e.g. Safari/Electron) is **off by default**; when on, it restores your clipboard immediately.
 - By default, your selection isn't stored or logged. If you enable **Translation History**, selections and their available results are kept locally in plain text; explicitly saving a word or phrase also stores that selected term and its dictionary results in the local vocabulary.
 - Active vocabulary entries are kept locally in plain text and can be deleted individually, cleared together, or exported at any time. If GlossPop preserves a damaged vocabulary file during recovery, it shows the backup location so you can review or delete it in Finder.

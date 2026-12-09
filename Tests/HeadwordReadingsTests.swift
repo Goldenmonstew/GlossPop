@@ -153,6 +153,21 @@ final class HeadwordReadingsTests: XCTestCase {
         XCTAssertNil(HeadwordReadings.transcription(groups: [], group: 0, accent: .british))
     }
 
+    func testExpectedBehaviourAReadingButtonSpeaksTheDictionaryTranscriptionOfASingleReading() {
+        let card = UUID()
+        func request(_ groups: [PronunciationGroup], _ button: ReadingButton) -> CardSpeechRequest {
+            HeadwordReadings.request(cardID: card, headword: "word", language: "en", groups: groups, group: 0, button: button)
+        }
+        XCTAssertEqual(request(Shapes.schedule, uk).transcription, "ˈʃɛdjuːl")
+        XCTAssertEqual(request(Shapes.schedule, us).transcription, "ˈskɛˌdʒul")
+        XCTAssertEqual(request(Shapes.tomato, uk).transcription, "təˈmɑːtəʊ")
+        // The unlabelled English button and a card without readings read the spelling.
+        XCTAssertNil(request(Shapes.schedule, ReadingButton(accent: nil)).transcription)
+        XCTAssertNil(request([], uk).transcription)
+        // Inside a sentence a single reading is still read from the spelling.
+        XCTAssertNil(HeadwordReadings.transcription(groups: Shapes.schedule, group: 0, accent: .british))
+    }
+
     func testExpectedBehaviourSeveralReadingsPassTheButtonsAccent() {
         XCTAssertEqual(HeadwordReadings.transcription(groups: Shapes.record, group: 0, accent: .british), "ˈrɛkɔːd")
         XCTAssertEqual(HeadwordReadings.transcription(groups: Shapes.record, group: 1, accent: .american), "rəˈkɔrd")
@@ -226,6 +241,15 @@ final class HeadwordReadingsTests: XCTestCase {
         XCTAssertFalse(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "de", headword: "Haus"))
     }
 
+    func testExpectedBehaviourGroupsAreLookedUpForAnUndetectedWordLikelyEnglish() {
+        XCTAssertTrue(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "auto", headword: "jalapeño", likelyLanguage: "en"))
+        XCTAssertTrue(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "auto", headword: "naïve", likelyLanguage: "en"))
+        XCTAssertFalse(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "auto", headword: "jalapeño", likelyLanguage: nil))
+        XCTAssertFalse(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "auto", headword: "Rodríguez", likelyLanguage: "es"))
+        XCTAssertFalse(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "auto", headword: "会议", likelyLanguage: "en"))
+        XCTAssertFalse(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "de", headword: "Haus", likelyLanguage: "en"))
+    }
+
     // MARK: Stale lookups
 
     func testEdgeCaseLookupForAnOlderOrConvertedCardIsDropped() {
@@ -271,7 +295,7 @@ final class HeadwordReadingsTests: XCTestCase {
 
     func testEdgeCaseAutoPlayWaitsForTheHeadwordAndTheVoices() {
         let card = UUID()
-        // An AI card still loading shows no headword yet and may end as a plain translation.
+        // A card that pins no headword yet shows no buttons to read.
         XCTAssertFalse(autoPlay(headwordVisible: false, card: card))
         // Cold start: the voice list has not arrived, so nothing could be spoken yet.
         XCTAssertFalse(autoPlay(voicesReady: false, card: card))
@@ -455,5 +479,109 @@ final class HeadwordReadingsTests: XCTestCase {
         // Both accents: the configured one.
         XCTAssertEqual(autoPlayed(.american, [.british, .american]), button(us))
         XCTAssertEqual(autoPlayed(.british, [.british, .american]), button(uk))
+    }
+
+    // MARK: Accent display
+
+    func testExpectedBehaviourOneShownAccentLeavesOutTheOtherAccent() {
+        let record = HeadwordReadings.rows(
+            language: "en", groups: Shapes.record, printed: "", hasVoice: true, shown: [.british]
+        )
+        XCTAssertEqual(record.map(\.label), ["noun", "verb"])
+        XCTAssertEqual(record.flatMap(\.items), [
+            ReadingItem(tag: .british, text: "/ˈrɛkɔːd/", button: uk),
+            ReadingItem(tag: .british, text: "/rɪˈkɔːd/", button: uk),
+        ])
+
+        let tomato = HeadwordReadings.rows(
+            language: "en", groups: Shapes.tomato, printed: "", hasVoice: true, shown: [.american]
+        )
+        XCTAssertEqual(tomato, [
+            ReadingRow(group: 0, label: "", items: [
+                ReadingItem(tag: .american, text: "/təˈmeɪˌdoʊ/", button: us),
+            ]),
+        ])
+    }
+
+    func testEdgeCaseAShownAccentWithoutATranscriptionKeepsItsTagAndButton() {
+        let rows = HeadwordReadings.rows(
+            language: "en", groups: Shapes.present, printed: "", hasVoice: true, shown: [.british]
+        )
+        XCTAssertEqual(rows.map(\.group), [0, 1])
+        XCTAssertEqual(rows[0].items, [ReadingItem(tag: .british, text: nil, button: uk)])
+        XCTAssertEqual(rows[1].items, [ReadingItem(tag: .british, text: "/prɪˈzɛnt/", button: uk)])
+        XCTAssertEqual(HeadwordReadings.transcription(groups: Shapes.present, group: 0, accent: .british), "ˈprɛznt")
+
+        let silent = HeadwordReadings.rows(
+            language: "en", groups: Shapes.present, printed: "", hasVoice: false, shown: [.british]
+        )
+        XCTAssertEqual(silent, [
+            ReadingRow(group: 1, label: "verb", items: [
+                ReadingItem(tag: .british, text: "/prɪˈzɛnt/", button: nil),
+            ]),
+        ])
+    }
+
+    func testExpectedBehaviourAccentlessTranscriptionsAndPrintedTextStayWithOneAccent() {
+        let monolingual = HeadwordReadings.rows(
+            language: "en", groups: Shapes.monolingual, printed: "", hasVoice: true, shown: [.american]
+        )
+        XCTAssertEqual(monolingual[0].items, [
+            ReadingItem(tag: nil, text: "/təˈmɑːtəʊ/", button: nil),
+            ReadingItem(tag: .american, text: nil, button: us),
+        ])
+
+        let printed = HeadwordReadings.rows(
+            language: "en", groups: [], printed: "/ˈɡlɒspɒp/", hasVoice: true, shown: [.british]
+        )
+        XCTAssertEqual(printed[0].items, [
+            ReadingItem(tag: nil, text: "/ˈɡlɒspɒp/", button: nil),
+            ReadingItem(tag: .british, text: nil, button: uk),
+        ])
+    }
+
+    func testEdgeCaseNoVoiceForTheShownAccentPutsOneUnlabelledSpeakerOnTheFirstReading() {
+        let unlabelled = ReadingButton(accent: nil)
+
+        let record = HeadwordReadings.rows(
+            language: "en", groups: Shapes.record, printed: "",
+            hasVoice: true, accents: [.american], shown: [.british]
+        )
+        XCTAssertEqual(record[0].items, [
+            ReadingItem(tag: .british, text: "/ˈrɛkɔːd/", button: nil),
+            ReadingItem(tag: nil, text: nil, button: unlabelled),
+        ])
+        XCTAssertEqual(record[1].items, [
+            ReadingItem(tag: .british, text: "/rɪˈkɔːd/", button: nil),
+        ])
+
+        let present = HeadwordReadings.rows(
+            language: "en", groups: Shapes.present, printed: "",
+            hasVoice: true, accents: [.american], shown: [.british]
+        )
+        XCTAssertEqual(present, [
+            ReadingRow(group: 0, label: "adjective, noun", items: [
+                ReadingItem(tag: nil, text: nil, button: unlabelled),
+            ]),
+            ReadingRow(group: 1, label: "verb", items: [
+                ReadingItem(tag: .british, text: "/prɪˈzɛnt/", button: nil),
+            ]),
+        ])
+
+        let card = UUID()
+        let autoPlayed = HeadwordReadings.autoPlayRequest(
+            cardID: card, headword: "present", groups: Shapes.present, accent: .british,
+            accents: [.american], shown: [.british]
+        )
+        XCTAssertEqual(autoPlayed, HeadwordReadings.request(
+            cardID: card, headword: "present", language: "en", groups: Shapes.present,
+            group: present[0].group, button: unlabelled
+        ))
+        XCTAssertEqual(autoPlayed.id, .reading(card: card, group: 0, accent: nil))
+
+        XCTAssertEqual(
+            HeadwordReadings.rows(language: "zh-Hans", groups: [], printed: "huìyì", hasVoice: true, shown: [.british]),
+            HeadwordReadings.rows(language: "zh-Hans", groups: [], printed: "huìyì", hasVoice: true)
+        )
     }
 }

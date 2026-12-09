@@ -29,7 +29,7 @@ extension OpenAICompatibleEngine: StructuredRefineEngine {
         ]
         if snapshot.reasoningEffort != "default" { body["reasoning_effort"] = snapshot.reasoningEffort }
 
-        // Malformed JSON, empty results, server and network failures share one retry.
+        // Malformed JSON, empty results, server errors and non-timeout network failures share one retry.
         // A token-limit rejection has its own retry to resend the same request with the other field.
         var tokenLimit = OpenAITokenLimit(endpoint: url, model: snapshot.model)
         var lastError: any Error = RefineError.malformedStructuredResponse
@@ -94,6 +94,8 @@ extension OpenAICompatibleEngine: StructuredRefineEngine {
                 throw CancellationError()
             } catch let e as URLError where e.code == .cancelled {
                 throw CancellationError()
+            } catch let e as URLError where e.code == .timedOut {
+                throw e   // already waited a full idle timeout — do not retry
             } catch {
                 lastError = error   // transient network blip — retry once
             }

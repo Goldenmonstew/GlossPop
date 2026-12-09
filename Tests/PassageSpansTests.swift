@@ -267,11 +267,10 @@ final class PassageSpansTests: XCTestCase {
         ), pressed)
     }
 
-    func testExpectedBehaviourPassageSettingsDetectAccentAndFirstLanguageChanges() {
-        let previous = PassageSpans.Settings(accent: .british, firstLanguage: "zh-Hans")
-        XCTAssertEqual(PassageSpans.Settings(accent: .british, firstLanguage: "zh-Hans"), previous)
-        XCTAssertNotEqual(PassageSpans.Settings(accent: .american, firstLanguage: "zh-Hans"), previous)
-        XCTAssertNotEqual(PassageSpans.Settings(accent: .british, firstLanguage: "en"), previous)
+    func testExpectedBehaviourPassageSettingsDetectAccentChanges() {
+        let previous = PassageSpans.Settings(accent: .british)
+        XCTAssertEqual(PassageSpans.Settings(accent: .british), previous)
+        XCTAssertNotEqual(PassageSpans.Settings(accent: .american), previous)
     }
 
     // MARK: Store
@@ -492,7 +491,7 @@ final class PassageSpansTests: XCTestCase {
                 run.text == "record" ? TokenContext(partOfSpeech: "verb", headword: "record", groups: recordGroups) : .empty
             })
         })
-        let model = PanelModel(compact: false, firstLanguage: { "zh-Hans" }, passageSpans: store)
+        let model = PanelModel(compact: false, passageSpans: store)
         model.speech = speech
         let cardID = UUID()
         let source = String(repeating: "word ", count: SentenceTokens.maxWords - 1) + "record."

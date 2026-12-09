@@ -179,9 +179,10 @@ struct AppleSentenceTranslator: SystemSentenceTranslating {
     }
 
     private static func detectLanguage(in request: SystemSentenceTranslationRequest) -> Locale.Language? {
-        let recogniser = NLLanguageRecognizer()
-        recogniser.processString(request.text)
-        guard let language = recogniser.dominantLanguage, language != .undetermined else { return nil }
+        let detection = InputClassifier.detectLanguage(
+            request.text, first: request.firstLanguage, second: request.secondLanguage
+        )
+        guard let language = detection.language, language != .undetermined else { return nil }
         let detected = Locale.Language(identifier: language.rawValue)
         return TargetLanguage.normalisedSource(
             detected: detected,

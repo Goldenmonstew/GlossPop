@@ -501,27 +501,39 @@ enum CardRenderAid {
     private static func wordModel(
         speech: SpeechController<CardSpeechID>,
         source: String,
+        kind: InputKind = .word,
         sourceLanguage: String = "en",
         targetLanguage: String = "zh-Hans",
         entry: SystemDictionary.Entry?,
+        quickTranslation: QuickTranslation? = nil,
         aiEntry: DictionaryEntry? = nil,
-        groups: [PronunciationGroup]
+        aiState: AIDictState? = nil,
+        groups: [PronunciationGroup],
+        accentDisplay: AccentDisplay = .both
     ) -> PanelModel {
-        let model = PanelModel(compact: false, firstLanguage: { "zh-Hans" })
+        let model = PanelModel(compact: false, accentDisplay: { accentDisplay })
         model.speech = speech
-        model.firstLanguage = { "zh-Hans" }
         let context = PanelRequestContext(
-            cardID: UUID(), source: source, kind: .word,
+            cardID: UUID(), source: source, kind: kind,
             sourceLanguage: sourceLanguage, targetLanguage: targetLanguage
         )
         model.beginCard(context: context)
         model.systemEntry = entry
+        model.quickTranslation = quickTranslation
         if let aiEntry {
             model.aiEntry = aiEntry
-            model.aiState = .done
+            model.aiState = aiState ?? .done
+        } else if let aiState {
+            model.aiState = aiState
         }
         model.pronunciationGroups = groups
         if let payload = PanelResultActionBuilder.word(context: context, systemEntry: entry, aiEntry: aiEntry) {
+            model.copyText = payload.copyText
+            model.vocabularyDraft = payload.vocabularyDraft
+        } else if let quickTranslation,
+                  let payload = PanelResultActionBuilder.plain(
+                      context: context, text: quickTranslation.text, allowsVocabulary: model.aiState == .failed
+                  ) {
             model.copyText = payload.copyText
             model.vocabularyDraft = payload.vocabularyDraft
         }
@@ -606,6 +618,71 @@ enum CardRenderAid {
             speech: speech, source: "antidisestablishmentarianism",
             entry: entry("antidisestablishmentarianism", "", "noun\n① opposition to a made-up idea"),
             groups: long)))
+        fixtures.append(Fixture(name: "word-record-american-only", model: wordModel(
+            speech: speech, source: "record", entry: recordEntry, groups: record, accentDisplay: .american)))
+        fixtures.append(Fixture(name: "word-present-british-only", model: wordModel(
+            speech: speech, source: "present",
+            entry: entry("present", "AmE ˈprɛznt", "A. adjective\n① here, now\nB. transitive verb\n① to hand over"),
+            groups: present, accentDisplay: .british)))
+        // A dictionary miss in offline mode: a message card that keeps the selection, so its footer offers the
+        // speaker for the original and the Cambridge Dictionary link next to "Explain with AI".
+        let miss = PanelModel(compact: false, accentDisplay: { .both })
+        miss.speech = speech
+        miss.beginCard(context: PanelRequestContext(
+            cardID: UUID(), source: "glosspop", kind: .word, sourceLanguage: "en", targetLanguage: "zh-Hans"
+        ))
+        miss.instant = String(localized: "“\("glosspop")” isn't in the system dictionary.")
+        miss.subtitle = String(localized: "Enable more dictionaries in Dictionary.app, or —")
+        miss.action = .aiDictionary
+        fixtures.append(Fixture(name: "word-offline-miss", model: miss))
+
+        let phrase = "substantial intellectual contribution"
+        let quickLabel = SentenceTranslationPolicy.instantEngineLabel(for: .macOS)
+        let quick = QuickTranslation(text: "实质性的智力贡献", label: quickLabel, isFinished: true)
+        let cloudProvenance = String(localized: " · cloud")
+
+        let quickLoading = wordModel(
+            speech: speech, source: phrase, kind: .phrase, entry: nil,
+            quickTranslation: quick, aiState: .loading, groups: []
+        )
+        quickLoading.subtitle = String(localized: "Querying the AI dictionary…")
+        fixtures.append(Fixture(name: "word-quick-loading", model: quickLoading, compactDiffers: true))
+
+        let quickFailed = wordModel(
+            speech: speech, source: phrase, kind: .phrase, entry: nil,
+            quickTranslation: quick, aiState: .failed, groups: []
+        )
+        quickFailed.aiNote = String(localized: "AI dictionary failed")
+        quickFailed.essentialSubtitle = true
+        quickFailed.subtitle = String(
+            localized: "\(quickLabel) · AI dictionary failed\(cloudProvenance) · \("HTTP 503 from relay.example.com")"
+        )
+        fixtures.append(Fixture(name: "word-quick-failed", model: quickFailed, compactDiffers: true))
+
+        var phraseAI = DictionaryEntry()
+        phraseAI.headword = phrase
+        phraseAI.senses = [
+            Sense(
+                partOfSpeech: "noun phrase",
+                definition: "a significant original effort of thought or scholarship",
+                translation: "实质性的学术或智力贡献"
+            ),
+        ]
+        let quickAI = wordModel(
+            speech: speech, source: phrase, kind: .phrase, entry: nil,
+            quickTranslation: quick, aiEntry: phraseAI, groups: []
+        )
+        quickAI.aiProvenance = cloudProvenance
+        quickAI.subtitle = String(localized: "\(quickLabel) + AI dictionary\(cloudProvenance)")
+        fixtures.append(Fixture(name: "word-quick-ai", model: quickAI, compactDiffers: true))
+
+        let aiWaiting = wordModel(
+            speech: speech, source: phrase, kind: .phrase, entry: nil,
+            aiState: .loading, groups: []
+        )
+        aiWaiting.aiWaitingLong = true
+        aiWaiting.subtitle = String(localized: "Querying the AI dictionary…")
+        fixtures.append(Fixture(name: "word-ai-waiting", model: aiWaiting, compactDiffers: true))
 
         fixtures += sentenceFixtures(speech: speech)
         fixtures.append(Fixture(name: "footer-translation", model: translationModel(speech: speech), compactDiffers: true))
@@ -630,9 +707,8 @@ enum CardRenderAid {
     }
 
     private static func translationModel(speech: SpeechController<CardSpeechID>) -> PanelModel {
-        let model = PanelModel(compact: false, firstLanguage: { "zh-Hans" })
+        let model = PanelModel(compact: false)
         model.speech = speech
-        model.firstLanguage = { "zh-Hans" }
         let context = PanelRequestContext(
             cardID: UUID(), source: "The team decided to call it a day.", kind: .sentence,
             sourceLanguage: "en", targetLanguage: "zh-Hans"
@@ -657,9 +733,8 @@ enum CardRenderAid {
         analysis: SentenceAnalysis? = nil,
         maxTokenisedWords: Int = SentenceTokens.maxWords
     ) -> PanelModel {
-        let model = PanelModel(compact: false, firstLanguage: { "zh-Hans" }, maxTokenisedWords: maxTokenisedWords)
+        let model = PanelModel(compact: false, maxTokenisedWords: maxTokenisedWords)
         model.speech = speech
-        model.firstLanguage = { "zh-Hans" }
         model.beginCard(context: PanelRequestContext(
             cardID: UUID(), source: source, kind: .sentence,
             sourceLanguage: sourceLanguage, targetLanguage: targetLanguage
@@ -686,6 +761,12 @@ enum CardRenderAid {
         let highlighted = englishModel()
         let captioned = englishModel()
         captioned.wordCaption = "record · verb · /rɪˈkɔːd/"
+        let translating = englishModel()
+        translating.refining = true
+        translating.refined = "请把会议录下来，"
+        translating.finishedTranslation = nil
+        translating.copyText = nil
+        translating.subtitle = "en → zh-Hans · Model translating…"
 
         var analysis = SentenceAnalysis()
         analysis.refinedTranslation = "We are meeting tomorrow afternoon to discuss this plan."
@@ -735,6 +816,7 @@ enum CardRenderAid {
                       ) else { return }
                 speech.speak(request)
             },
+            Fixture(name: "sentence-en-source-translating", model: translating),
             Fixture(name: "sentence-zh-source", model: chinese, compactDiffers: true),
             Fixture(name: "sentence-long", model: long),
             Fixture(name: "sentence-line-break", model: lineBreak),

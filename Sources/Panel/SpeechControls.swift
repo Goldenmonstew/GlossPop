@@ -112,9 +112,8 @@ struct PinnedWordCardHeadword: View {
 
     /// Wait for the pronunciation groups before replacing the printed pronunciation with reading rows.
     var readings: HeadwordReadingsView? {
-        guard let context = model.context, let groups = model.pronunciationGroups else { return nil }
-        let trimmed = headword.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spoken = trimmed.isEmpty ? context.source.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        guard let context = model.context, let groups = model.pronunciationGroups,
+              let spoken = model.spokenHeadword else { return nil }
         guard let language = HeadwordReadings.language(
             sourceLanguage: context.sourceLanguage, headword: spoken, groups: groups
         ) else { return nil }
@@ -123,7 +122,8 @@ struct PinnedWordCardHeadword: View {
             groups: groups,
             printed: headword.pronunciation,
             hasVoice: model.speech?.canSpeak(language: language) ?? false,
-            accents: HeadwordReadings.labelledAccents(in: model.speech?.voices ?? [])
+            accents: HeadwordReadings.labelledAccents(in: model.speech?.voices ?? []),
+            shown: model.accentDisplay().shownAccents
         )
         guard !rows.isEmpty else { return nil }
         return HeadwordReadingsView(
@@ -134,8 +134,18 @@ struct PinnedWordCardHeadword: View {
         }
     }
 
+    /// The pronunciation printed beside the headword when no reading rows replace it: the entry's own
+    /// text until the readings are known. Known readings that leave no rows had nothing in the accents
+    /// the card shows, so the entry's text would print a hidden accent ("AmE …" on a British-only card).
+    var printedPronunciation: String {
+        guard let groups = model.pronunciationGroups, !groups.isEmpty, readings == nil else {
+            return headword.pronunciation
+        }
+        return ""
+    }
+
     var body: some View {
-        HeadwordHeader(headword: headword.text, pronunciation: headword.pronunciation, readings: readings)
+        HeadwordHeader(headword: headword.text, pronunciation: printedPronunciation, readings: readings)
             .textSelection(.enabled)
             .frame(width: 332, alignment: .leading)
     }

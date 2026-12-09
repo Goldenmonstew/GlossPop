@@ -14,10 +14,10 @@ final class CardRenderAidTests: XCTestCase {
             if kept == nil { try? FileManager.default.removeItem(atPath: directory) }
         }
         let files = await CardRenderAid.renderAll(into: directory)
-        // In light and dark: 10 word fixtures, 7 sentence fixtures and 2 footers; two sentence fixtures
-        // and the footers also at the compact setting.
-        let words = 10 * 2
-        let sentences = 5 * 2 + 2 * 2 * 2
+        // In light and dark: 17 word fixtures, 8 sentence fixtures and 2 footers; the four word fixtures
+        // without a system entry, two sentence fixtures and the footers also at the compact setting.
+        let words = 13 * 2 + 4 * 2 * 2
+        let sentences = 6 * 2 + 2 * 2 * 2
         let footers = 2 * 2 * 2
         let systemTranslation = ["sentence-system-translation-light.png", "sentence-system-translation-dark.png"]
         let localTranslation = ["sentence-local-translation-light.png", "sentence-local-translation-dark.png"]
@@ -25,6 +25,27 @@ final class CardRenderAidTests: XCTestCase {
         XCTAssertEqual(
             files.map(\.lastPathComponent).filter { $0.hasPrefix("word-system-and-ai-") },
             ["word-system-and-ai-light.png", "word-system-and-ai-dark.png"]
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("word-record-american-only-") },
+            ["word-record-american-only-light.png", "word-record-american-only-dark.png"]
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("word-present-british-only-") },
+            ["word-present-british-only-light.png", "word-present-british-only-dark.png"]
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("word-offline-miss-") },
+            ["word-offline-miss-light.png", "word-offline-miss-dark.png"]
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("word-quick-loading") },
+            ["word-quick-loading-light.png", "word-quick-loading-compact-light.png",
+             "word-quick-loading-dark.png", "word-quick-loading-compact-dark.png"]
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("sentence-en-source-translating-") },
+            ["sentence-en-source-translating-light.png", "sentence-en-source-translating-dark.png"]
         )
         XCTAssertEqual(
             files.map(\.lastPathComponent).filter { $0.hasPrefix("sentence-system-translation-") },

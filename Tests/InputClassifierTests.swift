@@ -66,4 +66,165 @@ final class InputClassifierTests: XCTestCase {
     func testCJKMultipleSentencesAreMultiSentence() {
         XCTAssertTrue(InputClassifier.isMultiSentence("我们提出了一个基准。它用于评估模型。"))
     }
+
+    // MARK: - The user's languages as a prior
+
+    /// English words that are also written in French (and in other languages): on their spelling alone the
+    /// recogniser gives them to French with 0.5–0.8, which made the card read them with a French voice.
+    func testEnglishWordsSpelledLikeFrenchWordsAreEnglishForAnEnglishReader() {
+        for word in ["Fabrication", "fabrication", "Falsification", "contribution", "Communication",
+                     "introduction", "publication", "question", "culture"] {
+            let classified = InputClassifier.classify(word, first: "en", second: "zh-Hans")
+            XCTAssertEqual(classified.sourceCode, "en", word)
+            XCTAssertTrue(classified.confident, word)
+            XCTAssertEqual(TargetLanguage.resolve(source: classified.source, first: "en", second: "zh-Hans"),
+                           Locale.Language(identifier: "zh-Hans"), word)
+            // Same for a reader whose first language is Chinese.
+            XCTAssertEqual(InputClassifier.classify(word, first: "zh-Hans", second: "en").sourceCode, "en", word)
+        }
+    }
+
+    /// Words and sentences of other languages keep both their language and the confidence the recogniser
+    /// gives them, so the card still reads them with their own voice.
+    func testOtherLanguagesKeepTheirLanguageAndConfidenceForAnEnglishAndChineseReader() {
+        let samples = [
+            "bonjour": "fr", "aujourd'hui": "fr", "Je ne sais pas pourquoi.": "fr", "Ce n'est pas une fabrication.": "fr",
+            "Schadenfreude": "de", "Ich weiß nicht, was ich tun soll.": "de",
+            "mañana": "es", "No sé qué hacer.": "es", "grazie": "it",
+        ]
+        for (text, language) in samples {
+            let classified = InputClassifier.classify(text, first: "en", second: "zh-Hans")
+            XCTAssertEqual(classified.sourceCode, language, text)
+            XCTAssertTrue(classified.confident, text)
+        }
+    }
+
+    func testAReaderOfFrenchKeepsFrenchForASharedSpelling() {
+        // Both readings are the user's own, so the prior does not choose between them.
+        XCTAssertEqual(InputClassifier.classify("fabrication", first: "fr", second: "en").sourceCode, "fr")
+    }
+
+    func testHanTextKeepsTheRecognisersChineseOrJapaneseDecision() {
+        for text in ["東京", "株式会社", "図書館"] {
+            XCTAssertEqual(InputClassifier.classify(text, first: "zh-Hans", second: "en").sourceCode, "ja", text)
+        }
+        // Script-neutral, so the script may be either; it must stay Chinese.
+        XCTAssertEqual(InputClassifier.classify("人工智能", first: "ja", second: "en").source.languageCode, "zh")
+        XCTAssertEqual(InputClassifier.classify("这个方案的可行性还有待进一步研究。", first: "en", second: "zh-Hans").sourceCode, "zh")
+        XCTAssertEqual(InputClassifier.classify("今日はいい天気ですね。", first: "en", second: "zh-Hans").sourceCode, "ja")
+    }
+
+    // MARK: Decision on given hypotheses
+
+    private let chineseAndEnglish: Set<NLLanguage> = [.simplifiedChinese, .traditionalChinese, .english]
+
+    func testThePriorPromotesTheUsersLanguageAndJudgesItOnTheReweightedHypotheses() {
+        let hypotheses: [NLLanguage: Double] = [.french: 0.6, .english: 0.3, .german: 0.1]
+        let detection = InputClassifier.favouringUserLanguage(
+            hypotheses, recognised: .french, userLanguages: chineseAndEnglish, isLatinScript: true
+        )
+        XCTAssertEqual(detection.language, .english)
+        XCTAssertEqual(detection.hypotheses[.english] ?? 0, 3.0 / 3.7, accuracy: 1e-9)
+        XCTAssertEqual(detection.hypotheses[.french] ?? 0, 0.6 / 3.7, accuracy: 1e-9)
+    }
+
+    func testAWinnerThePriorDoesNotChangeKeepsTheRecognisersHypotheses() {
+        let hypotheses: [NLLanguage: Double] = [.french: 0.632, .english: 0.04, .catalan: 0.328]
+        let detection = InputClassifier.favouringUserLanguage(
+            hypotheses, recognised: .french, userLanguages: chineseAndEnglish, isLatinScript: true
+        )
+        XCTAssertEqual(detection, InputClassifier.LanguageDetection(language: .french, hypotheses: hypotheses))
+    }
+
+    /// A word already in the user's language keeps its confidence (and with it its vocabulary key) even
+    /// when that confidence is below 0.5.
+    func testTheUsersLanguageAlreadyLeadingKeepsTheRecognisersHypotheses() {
+        let hypotheses: [NLLanguage: Double] = [.english: 0.4, .french: 0.35, .catalan: 0.25]
+        let detection = InputClassifier.favouringUserLanguage(
+            hypotheses, recognised: .english, userLanguages: chineseAndEnglish, isLatinScript: true
+        )
+        XCTAssertEqual(detection, InputClassifier.LanguageDetection(language: .english, hypotheses: hypotheses))
+        XCTAssertLessThan(InputClassifier.confidence(of: .english, in: detection.hypotheses), 0.5)
+    }
+
+    func testThePriorIsNotAppliedOutsideLatinScriptOrWhenBothUserLanguagesCompete() {
+        let latin: [NLLanguage: Double] = [.spanish: 0.4, .french: 0.35, .english: 0.25]
+        let unchanged = InputClassifier.LanguageDetection(language: .spanish, hypotheses: latin)
+        XCTAssertEqual(InputClassifier.favouringUserLanguage(
+            latin, recognised: .spanish, userLanguages: [.french, .english], isLatinScript: true
+        ), unchanged)
+        XCTAssertEqual(InputClassifier.favouringUserLanguage(
+            latin, recognised: .spanish, userLanguages: chineseAndEnglish, isLatinScript: false
+        ), unchanged)
+        let han: [NLLanguage: Double] = [.japanese: 0.907, .traditionalChinese: 0.093]
+        XCTAssertEqual(InputClassifier.favouringUserLanguage(
+            han, recognised: .japanese, userLanguages: chineseAndEnglish, isLatinScript: false
+        ), InputClassifier.LanguageDetection(language: .japanese, hypotheses: han))
+        XCTAssertEqual(InputClassifier.favouringUserLanguage(
+            [:], recognised: nil, userLanguages: chineseAndEnglish, isLatinScript: true
+        ), InputClassifier.LanguageDetection(language: nil, hypotheses: [:]))
+    }
+
+    func testFavouringMultipliesTheUsersLanguagesAndNormalises() {
+        let hypotheses: [NLLanguage: Double] = [.french: 0.6, .english: 0.3, .german: 0.1]
+        let weighted = InputClassifier.favouring([.english], in: hypotheses, by: 10)
+        XCTAssertEqual(weighted[.english] ?? 0, 3.0 / 3.7, accuracy: 1e-9)
+        XCTAssertEqual(weighted[.french] ?? 0, 0.6 / 3.7, accuracy: 1e-9)
+        XCTAssertEqual(weighted[.german] ?? 0, 0.1 / 3.7, accuracy: 1e-9)
+        XCTAssertEqual(InputClassifier.dominant(in: weighted), .english)
+        // A language the recogniser did not score changes nothing, not even by rounding.
+        XCTAssertEqual(InputClassifier.favouring([.japanese], in: hypotheses, by: 10), hypotheses)
+    }
+
+    func testDominantBreaksTiesByIdentifier() {
+        XCTAssertEqual(InputClassifier.dominant(in: [.french: 0.5, .english: 0.5]), .english)
+        XCTAssertNil(InputClassifier.dominant(in: [:]))
+    }
+
+    func testRecognizerLanguagesCoverBothChineseScriptsAndTheRecognisersCodes() {
+        XCTAssertEqual(InputClassifier.recognizerLanguages(for: ["zh-Hans", "en"]),
+                       [.simplifiedChinese, .traditionalChinese, .english])
+        XCTAssertEqual(InputClassifier.recognizerLanguages(for: ["zh-Hant", "pt-BR"]),
+                       [.simplifiedChinese, .traditionalChinese, .portuguese])
+        XCTAssertEqual(InputClassifier.recognizerLanguages(for: ["en", "en"]), [.english])
+        XCTAssertEqual(InputClassifier.recognizerLanguages(for: ["no", "iw"]), [.norwegian, .hebrew])
+        XCTAssertEqual(InputClassifier.recognizerLanguages(for: ["yue", "und"]), [.simplifiedChinese, .traditionalChinese])
+    }
+
+    func testLatinScriptDetection() {
+        for text in ["Fabrication", "mañana", "Schmetterling", "e.g.", "COVID-19", "Ƿ ŋ ə", "Falsiﬁcation", "café\u{301}"] {
+            XCTAssertTrue(InputClassifier.isLatinScript(text), text)
+        }
+        for text in ["", "123", "東京", "Привет", "这个 benchmark", "Γεια", "SwiftUIでUIを作る"] {
+            XCTAssertFalse(InputClassifier.isLatinScript(text), text)
+        }
+    }
+
+    func testExpectedBehaviourAnUnconfidentGuessIsKeptOnlyWhenItNamesALanguage() {
+        XCTAssertEqual(
+            ClassifiedInput(kind: .word, source: Locale.Language(identifier: "en"), sourceCode: "en", confident: false)
+                .unconfidentGuess,
+            "en"
+        )
+        XCTAssertNil(
+            ClassifiedInput(kind: .word, source: Locale.Language(identifier: "en"), sourceCode: "en", confident: true)
+                .unconfidentGuess
+        )
+        XCTAssertEqual(
+            ClassifiedInput(
+                kind: .word, source: Locale.Language(identifier: "zh-Hant"), sourceCode: "zh-TW", confident: false
+            ).unconfidentGuess,
+            "zh-Hant"
+        )
+        XCTAssertNil(
+            ClassifiedInput(kind: .word, source: Locale.Language(identifier: "und"), sourceCode: "en", confident: false)
+                .unconfidentGuess
+        )
+
+        // "und" has minimalIdentifier "en", so sourceCode cannot be used for speech when unconfident.
+        let digits = InputClassifier.classify("12345, 67890.", first: "en", second: "zh-Hans")
+        XCTAssertFalse(digits.confident)
+        XCTAssertNil(digits.unconfidentGuess)
+        XCTAssertEqual(digits.sourceCode, "en")
+    }
 }

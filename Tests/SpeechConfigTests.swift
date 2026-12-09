@@ -107,6 +107,45 @@ final class SpeechConfigTests: XCTestCase {
         XCTAssertEqual(SpeechConfig.rate(defaults: defaults), .normal)
     }
 
+    func testExpectedBehaviourAccentDisplayDefaultsToBothAndPersists() {
+        XCTAssertEqual(SpeechConfig.accentDisplay(defaults: defaults), .both)
+        SpeechConfig.setAccentDisplay(.american, defaults: defaults)
+
+        let reopened = UserDefaults(suiteName: suiteName)!
+        XCTAssertEqual(SpeechConfig.accentDisplay(defaults: reopened), .american)
+        XCTAssertEqual(reopened.string(forKey: "speech.accentDisplay"), "american")
+    }
+
+    func testExpectedBehaviourOneShownAccentIsTheReadingAccentAndKeepsThePreference() {
+        SpeechConfig.setAccent(.american, defaults: defaults)
+        XCTAssertEqual(SpeechConfig.readingAccent(defaults: defaults, preferredLanguages: ["en-GB"]), .american)
+
+        SpeechConfig.setAccentDisplay(.british, defaults: defaults)
+        XCTAssertEqual(SpeechConfig.readingAccent(defaults: defaults, preferredLanguages: ["en-US"]), .british)
+        XCTAssertEqual(SpeechConfig.accent(defaults: defaults, preferredLanguages: ["en-US"]), .american)
+        XCTAssertEqual(SpeechConfig.preferences(defaults: defaults, preferredLanguages: ["en-US"]).accent, .british)
+
+        SpeechConfig.setAccentDisplay(.both, defaults: defaults)
+        XCTAssertEqual(SpeechConfig.readingAccent(defaults: defaults, preferredLanguages: ["en-GB"]), .american)
+
+        SpeechConfig.resetAccent(defaults: defaults)
+        XCTAssertEqual(SpeechConfig.readingAccent(defaults: defaults, preferredLanguages: ["en-GB"]), .british)
+    }
+
+    func testEdgeCaseUnknownAccentDisplayFallsBackToBoth() {
+        defaults.set("scottish", forKey: SpeechConfig.accentDisplayKey)
+        XCTAssertEqual(SpeechConfig.accentDisplay(defaults: defaults), .both)
+    }
+
+    func testExpectedBehaviourAccentDisplayNamesItsAccents() {
+        XCTAssertEqual(AccentDisplay.both.shownAccents, [.british, .american])
+        XCTAssertNil(AccentDisplay.both.single)
+        XCTAssertEqual(AccentDisplay.british.shownAccents, [.british])
+        XCTAssertEqual(AccentDisplay.british.single, .british)
+        XCTAssertEqual(AccentDisplay.american.shownAccents, [.american])
+        XCTAssertEqual(AccentDisplay.american.single, .american)
+    }
+
     // MARK: Rate
 
     func testExpectedBehaviourRatePresetsAreRelativeToTheSystemDefault() {

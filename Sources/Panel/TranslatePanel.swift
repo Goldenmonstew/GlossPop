@@ -4,7 +4,7 @@ import Synchronization
 
 enum CardAction: Equatable { case none, openAccessibility, openSettings, aiDictionary }
 enum AIDictState: Equatable { case none, loading, done, failed }
-enum ResultActionErrorKind: Equatable { case copy, vocabulary, enrichment }
+enum ResultActionErrorKind: Equatable { case copy, vocabulary, enrichment, dictionaryLink }
 
 struct ResultActionFailure: Equatable {
     let kind: ResultActionErrorKind
@@ -14,6 +14,14 @@ struct ResultActionFailure: Equatable {
 struct WordCardHeadword: Equatable {
     let text: String
     let pronunciation: String
+}
+
+/// On-device instant translation shown at the top of a word/phrase card when the system dictionary
+/// has no entry while the AI dictionary loads (or if it fails).
+struct QuickTranslation: Equatable, Sendable {
+    let text: String
+    let label: String
+    var isFinished: Bool
 }
 
 // Observable card state — lets instant→refine stream into the SAME card (PLAN §2.2/§2.5).
@@ -27,10 +35,13 @@ final class PanelModel {
     // M3.5 input-aware structured output (sentence syntax; word/phrase entries live in aiEntry below)
     var structured: Bool = false
     var analysis: SentenceAnalysis?
-    // Word/phrase lookup: a combined card = macOS system section (instant/offline) + AI bilingual section.
+    // Word/phrase lookup: a combined card = macOS system section (instant/offline) or quick on-device
+    // translation + AI bilingual section.
     var systemEntry: SystemDictionary.Entry?
+    var quickTranslation: QuickTranslation?
     var aiEntry: DictionaryEntry?          // AI bilingual dictionary result
     var aiState: AIDictState = .none       // AI section: none / loading / done / failed
+    var aiWaitingLong: Bool = false        // set after 10 s while the AI dictionary is still loading
     var aiProvenance: String = ""          // " · 云" / " · 本机" for the AI section label
     var aiNote: String = ""                // failed-state explanation (未配置 / 失败 / 暂无结果)
     var essentialSubtitle: Bool = false    // failure/interruption notes must survive 简洁浮窗
@@ -48,7 +59,7 @@ final class PanelModel {
     @ObservationIgnored let wordCardMeasurements = WordCardViewportMeasurements()
     /// The translation once it has finished streaming; nil before that and on word cards.
     var finishedTranslation: String?
-    /// Interrupted translations can still be read with the footer speaker.
+    /// After a failed or interrupted translation the card starts no automatic reading; its footer speaker still works.
     @ObservationIgnored var sentenceAutoReadFailed = false
     /// Which reading the last tapped word was spoken with ("record · verb · /rɪˈkɔːd/").
     var wordCaption: String?
@@ -63,11 +74,7 @@ final class PanelModel {
     /// The side whose words can be tapped, or nil when the card shows its text plainly.
     var tokenisedSide: TokenisedSide? {
         guard let context else { return nil }
-        let choice = PassageSpeechPolicy.choice(
-            sourceLanguage: context.sourceLanguage,
-            targetLanguage: context.targetLanguage,
-            firstLanguage: firstLanguage()
-        )
+        let choice = passageChoice
         guard let picked = SentenceSpeech.tokenisedText(
             kind: context.kind,
             isWordCard: isWordCard,
@@ -91,18 +98,97 @@ final class PanelModel {
 
     /// The app's speech controller. Cards read it for speaking state; a new card stops it.
     @ObservationIgnored var speech: SpeechController<CardSpeechID>?
-    /// The user's first language, read when the card decides which side a passage button reads.
-    @ObservationIgnored var firstLanguage: () -> String = { TargetLanguage.firstLanguage }
-    var isWordCard: Bool { systemEntry != nil || aiState != .none }
+    /// Which accents the word card shows; injected so tests and rendering aids pass a fixed value.
+    @ObservationIgnored var accentDisplay: () -> AccentDisplay
+    var isWordCard: Bool { systemEntry != nil || quickTranslation != nil || aiState != .none }
 
     /// The word card's headword, pinned above the scroll view when space allows.
-    /// Uses the system entry's headword if present, otherwise the AI entry's once shown.
+    /// Uses the system entry's headword if present, else the AI entry's once shown,
+    /// else the trimmed selection while a quick translation or AI section is shown.
     var pinnedHeadword: WordCardHeadword? {
         if let systemEntry {
             return WordCardHeadword(text: systemEntry.headword, pronunciation: systemEntry.pronunciation)
         }
-        guard aiState == .done, let aiEntry else { return nil }
-        return WordCardHeadword(text: aiEntry.headword, pronunciation: aiEntry.pronunciation)
+        if aiState == .done, let aiEntry {
+            return WordCardHeadword(text: aiEntry.headword, pronunciation: aiEntry.pronunciation)
+        }
+        if quickTranslation != nil || aiState != .none,
+           let source = context?.source.trimmingCharacters(in: .whitespacesAndNewlines),
+           !source.isEmpty {
+            return WordCardHeadword(text: source, pronunciation: "")
+        }
+        return nil
+    }
+
+    /// What the headword speaker buttons read, and so what auto-play reads: the pinned headword, shortened
+    /// to the surname before ", " when a biography headword ("Nehru, Jawaharlal", "Cervantes, Miguel de")
+    /// matches the selection under `SystemDictionary.phraseNorm`, or the trimmed selection when the pinned
+    /// text is blank; nil while the card pins no headword. Lower-case variant lists ("crêpe, crepe",
+    /// "naive, naïve") are spoken as pinned.
+    var spokenHeadword: String? {
+        guard let headword = pinnedHeadword, let context else { return nil }
+        let trimmed = headword.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.first?.isUppercase == true, let comma = trimmed.range(of: ", ") {
+            let surname = String(trimmed[..<comma.lowerBound])
+            if SystemDictionary.phraseNorm(surname) == SystemDictionary.phraseNorm(context.source) {
+                return surname.isEmpty ? nil : surname
+            }
+        }
+        let spoken = trimmed.isEmpty ? context.source.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        return spoken.isEmpty ? nil : spoken
+    }
+
+    /// The request automatic word reading makes on this card now, or nil when it must not read
+    /// (`HeadwordReadings.shouldAutoPlay`): the headword the speaker buttons read, from the moment the card
+    /// shows it, with the speaker the card draws for `readingAccent`. The caller passes the settings and
+    /// what the card cannot know.
+    func autoPlayRequest(
+        enabled: Bool,
+        isAid: Bool,
+        readingAccent: EnglishAccent,
+        lastAutoPlayedCardID: UUID?
+    ) -> CardSpeechRequest? {
+        guard let context, let groups = pronunciationGroups else { return nil }
+        let headword = spokenHeadword
+        let language = headword.flatMap {
+            HeadwordReadings.language(sourceLanguage: context.sourceLanguage, headword: $0, groups: groups)
+        }
+        guard HeadwordReadings.shouldAutoPlay(
+            enabled: enabled,
+            isAid: isAid,
+            kind: context.kind,
+            isWordCard: isWordCard,
+            headwordVisible: headword != nil,
+            voicesReady: speech?.hasLoadedVoices ?? false,
+            manualActionOnCard: speechActions.hadManualAction(on: context.cardID),
+            language: language,
+            groupsKnown: true,
+            cardID: context.cardID,
+            lastAutoPlayedCardID: lastAutoPlayedCardID
+        ), let headword else { return nil }
+        return HeadwordReadings.autoPlayRequest(
+            cardID: context.cardID, headword: headword, groups: groups, accent: readingAccent,
+            accents: HeadwordReadings.labelledAccents(in: speech?.voices ?? []), shown: accentDisplay().shownAccents
+        )
+    }
+
+    /// The Cambridge Dictionary search term of this card: the headword shown (else the selection) on a word
+    /// or phrase card, the selection on a sentence card that reads like a phrase ("give up"); nil when the
+    /// selection cannot be an English headword, for other sentences and for a card without a context.
+    /// An undetected selection ("auto") with English pronunciation groups already reads as English and
+    /// also gets a link ("naïve", "jalapeño").
+    var dictionaryTerm: String? {
+        guard let context, let selection = CambridgeDictionaryLink.term(context.source) else { return nil }
+        let hasEnglishReadings = context.sourceLanguage == "auto" && !(pronunciationGroups ?? []).isEmpty
+        guard hasEnglishReadings || CambridgeDictionaryLink.looksEnglish(selection, sourceLanguage: context.sourceLanguage) else {
+            return nil
+        }
+        switch context.kind {
+        case .word, .phrase:
+            return CambridgeDictionaryLink.term(spokenHeadword ?? selection) ?? selection
+        case .sentence:
+            return CambridgeDictionaryLink.isPhraseLike(context.source) ? selection : nil
+        }
     }
 
     /// Whether the AI section shows a separate headword beneath the system headword.
@@ -119,12 +205,12 @@ final class PanelModel {
     /// values instead of this machine's.
     init(
         compact: Bool = PanelConfig.compact,
-        firstLanguage: @escaping () -> String = { TargetLanguage.firstLanguage },
+        accentDisplay: @escaping () -> AccentDisplay = { SpeechConfig.accentDisplay },
         passageSpans: PassageSpansStore = PassageSpansStore(),
         maxTokenisedWords: Int = SentenceTokens.maxWords
     ) {
         self.compact = compact
-        self.firstLanguage = firstLanguage
+        self.accentDisplay = accentDisplay
         self.passageSpans = passageSpans
         self.maxTokenisedWords = maxTokenisedWords
         passageSpans.isCurrent = { [weak self] cardID, text in
@@ -145,14 +231,17 @@ final class PanelModel {
         passageSpans.prepare(cardID: context.cardID, side: tokenisedSide, accent: accent)
     }
 
+    /// The footer speaker's side and language (`PassageSpeechPolicy`: the source).
+    private var passageChoice: PassageSpeechPolicy.Choice? {
+        guard let context else { return nil }
+        return PassageSpeechPolicy.choice(
+            sourceLanguage: context.sourceLanguage, likelyLanguage: context.likelySourceLanguage
+        )
+    }
+
     /// The footer passage request of a translation card, or nil when the card offers none.
     var passageRequest: CardSpeechRequest? {
-        guard !isWordCard, let context,
-              let choice = PassageSpeechPolicy.choice(
-                  sourceLanguage: context.sourceLanguage,
-                  targetLanguage: context.targetLanguage,
-                  firstLanguage: firstLanguage()
-              ) else { return nil }
+        guard !isWordCard, let context, let choice = passageChoice else { return nil }
         return PassageSpeechPolicy.request(
             cardID: context.cardID,
             choice: choice,
@@ -180,8 +269,10 @@ final class PanelModel {
         structured = false
         analysis = nil
         systemEntry = nil
+        quickTranslation = nil
         aiEntry = nil
         aiState = .none
+        aiWaitingLong = false
         aiProvenance = ""
         aiNote = ""
         essentialSubtitle = false
@@ -732,7 +823,10 @@ struct ResultCardFooter: View {
     }
 
     private var hasResultActions: Bool {
-        model.context != nil && (model.copyText != nil || model.vocabularyDraft != nil || passageRequest != nil)
+        model.context != nil && (
+            model.copyText != nil || model.vocabularyDraft != nil || passageRequest != nil
+                || model.dictionaryTerm != nil
+        )
     }
 
     /// The card carries an actual RESULT (vs a message/error card whose guidance lives in the subtitle).
@@ -817,6 +911,20 @@ struct ResultCardFooter: View {
                     .help(title)
                     .accessibilityLabel(title)
                 }
+                if let context = model.context, model.dictionaryTerm != nil {
+                    let title = String(localized: "Open in Cambridge Dictionary")
+                    Button {
+                        onResultEvent(.openDictionary(cardID: context.cardID))
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help(title)
+                    .accessibilityLabel(title)
+                }
             }
         }
     }
@@ -872,34 +980,53 @@ struct DictionaryCard: View {
     }
 }
 
-// Word/phrase: macOS system section (instant/offline) on top, AI bilingual section below (loading→result/fail).
-// The system section is NEVER replaced by AI.
+// Word/phrase: macOS system section (instant/offline) or quick on-device translation on top,
+// AI bilingual section below (loading→result/fail). The top section is NEVER replaced by AI.
 struct WordPhraseCard: View {
     let model: PanelModel
 
     var body: some View {
+        let hasTopSection = model.systemEntry != nil || model.quickTranslation != nil
         VStack(alignment: .leading, spacing: 8) {
             if let sys = model.systemEntry {
                 SystemDictionaryCard(entry: sys, showsHeadword: false)
+            } else if let quick = model.quickTranslation {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(quick.text)
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !model.compact {
+                        Text(quick.label)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             if model.aiState != .none {
-                if model.systemEntry != nil { Divider() }
+                if hasTopSection { Divider() }
                 Group {
                     switch model.aiState {
                     case .loading:
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.mini)
-                            if !model.compact {   // 简洁浮窗: spinner only, no caption
+                            if model.aiWaitingLong {
+                                Text("Still waiting for the AI dictionary…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else if !model.compact {   // Compact mode shows the spinner alone until the request runs long.
                                 Text("Loading the AI dictionary…").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     case .failed:   // say WHY (未配置 / 失败 / 暂无结果), not a uniform shrug
                         Text(model.aiNote.isEmpty ? String(localized: "AI: no result") : model.aiNote)
                             .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     case .done:
                         if let ai = model.aiEntry {
                             VStack(alignment: .leading, spacing: 6) {
-                                if model.systemEntry != nil, !model.compact {   // 简洁浮窗 hides the section label
+                                if hasTopSection, !model.compact {   // 简洁浮窗 hides the section label
                                     Text("AI dictionary\(model.aiProvenance)").font(.caption2).foregroundStyle(.tertiary)
                                 }
                                 DictionaryCard(entry: ai, showsHeadword: model.showsAIHeadword)
@@ -998,7 +1125,7 @@ enum SentenceCardContent {
 // literal variant arrived late (with the syntax JSON) only to occupy a near-duplicate line.
 struct SentenceCard: View {
     let analysis: SentenceAnalysis
-    /// Tappable words in place of the plain translation, when the translation is the foreign side.
+    /// Tappable words in place of the plain translation, when the translation is the side read aloud.
     var translation: TokenisedTextView?
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

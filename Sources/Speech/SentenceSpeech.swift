@@ -85,10 +85,10 @@ enum SentenceSpeech {
     // MARK: Which side
 
     /// The text to tokenise and its side, or nil when the card shows plain text: only sentence cards,
-    /// only the foreign side (the footer speaker's choice), only with a voice for it. The source is
-    /// shown while the translation is under way or finished, not on a failed card; the translation
-    /// only once it has finished streaming. Right-to-left text stays plain, because the word layout
-    /// runs left to right.
+    /// only the side the footer speaker reads (`PassageSpeechPolicy`: the source), only with a voice
+    /// for it. The source is shown while the translation is under way or finished, not on a failed
+    /// card; the translation only once it has finished streaming. Right-to-left text stays plain,
+    /// because the word layout runs left to right.
     static func tokenisedText(
         kind: InputKind?,
         isWordCard: Bool,

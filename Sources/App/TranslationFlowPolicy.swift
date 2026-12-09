@@ -50,7 +50,8 @@ enum TranslationFlowPolicy {
         let detail: String
     }
 
-    /// The AI-section note and footer of a word card that already shows a system-dictionary entry.
+    /// The AI-section note and footer of a word card that already shows a system-dictionary entry or
+    /// quick translation.
     struct WordCardNote: Equatable {
         let note: String
         let subtitle: String
@@ -71,6 +72,84 @@ enum TranslationFlowPolicy {
                 title: String(localized: "No translation model configured."),
                 detail: String(localized: "Pick a provider and model in Settings (cloud / relay / local Ollama)")
             )
+        }
+    }
+
+    /// Overall wall-clock limit for an AI dictionary lookup (covering any internal retry).
+    static let aiDictionaryTimeoutSeconds = 90
+    static let aiDictionaryTimeout: Duration = .seconds(aiDictionaryTimeoutSeconds)
+    /// Delay before a loading AI dictionary card shows the "still waiting" hint.
+    static let aiDictionarySlowHintDelay: Duration = .seconds(10)
+
+    struct AIDictionaryTimeoutError: LocalizedError, Equatable, Sendable {
+        let seconds: Int
+
+        var errorDescription: String? {
+            String(localized: "No answer within \(seconds) seconds")
+        }
+    }
+
+    /// Whether a word/phrase system-dictionary miss starts the on-device instant engine alongside
+    /// the AI dictionary: only for automatic-AI modes when an instant engine is in use and a
+    /// structured AI dictionary engine is configured (without one, the lookup goes straight to
+    /// Apple Foundation Models or the needs-model card).
+    static func offersQuickTranslation(
+        dictionaryMode: DictionaryMode,
+        sentenceMode: SentenceTranslationMode,
+        hasAIDictionaryEngine: Bool
+    ) -> Bool {
+        dictionaryMode.autoAI && sentenceMode != .modelOnly && hasAIDictionaryEngine
+    }
+
+    /// Whether a failed structured AI-dictionary call with no system entry or quick translation
+    /// should fall back to a plain streamed translation on the same engine. Only content-level
+    /// failures, HTTP 400 (request-shape rejection) and HTTP 408 (where the plain stream may succeed
+    /// after the structured request timed out at the server) fall back; auth, quota, server,
+    /// transport and deadline failures report at once instead of hitting the same failing relay again.
+    static func shouldFallBackToPlainTranslation(after error: Error) -> Bool {
+        guard let refine = error as? RefineError else { return false }
+        switch refine {
+        case .malformedStructuredResponse, .emptyStructuredResult:
+            return true
+        case .http(let statusCode, _, _):
+            return statusCode == 400 || statusCode == 408
+        case .invalidEndpoint, .redirectRefused, .message:
+            return false
+        }
+    }
+
+    private enum TimedRaceOutcome<T: Sendable>: Sendable {
+        case value(T)
+        case timedOut
+    }
+
+    /// Races `operation` against a wall-clock `limit` on `ContinuousClock`, cancelling whichever
+    /// task loses. Throws `timeoutError` if the limit expires first, or `CancellationError` when
+    /// the caller is cancelled.
+    static func withTimeLimit<T: Sendable>(
+        _ limit: Duration,
+        timeoutError: any Error,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        return try await withThrowingTaskGroup(of: TimedRaceOutcome<T>.self) { group in
+            group.addTask {
+                .value(try await operation())
+            }
+            group.addTask {
+                try await ContinuousClock().sleep(for: limit)
+                return .timedOut
+            }
+            defer { group.cancelAll() }
+            guard let outcome = try await group.next() else {
+                throw CancellationError()
+            }
+            switch outcome {
+            case .value(let value):
+                return value
+            case .timedOut:
+                throw timeoutError
+            }
         }
     }
 
@@ -110,21 +189,22 @@ enum TranslationFlowPolicy {
         return String(localized: "Input was limited to the first \(limit) characters of the selection")
     }
 
-    /// Word-card note when the AI dictionary has no model, after the system-dictionary `systemPrefix`.
+    /// Word-card note when the AI dictionary has no model, prefixed with the shown system-dictionary
+    /// or quick-translation label.
     static func missingModelWordNote(
         for readiness: BYOKConfig.Readiness,
-        systemPrefix: String
+        prefix: String
     ) -> WordCardNote {
         switch readiness {
         case .awaitingConfirmation(let host):
             return WordCardNote(
                 note: String(localized: "AI model for \(host) not confirmed — run “Check compatibility” in Settings"),
-                subtitle: String(localized: "\(systemPrefix) · AI model for \(host) not confirmed (run “Check compatibility” in Settings)")
+                subtitle: String(localized: "\(prefix) · AI model for \(host) not confirmed (run “Check compatibility” in Settings)")
             )
         case .ready, .notConfigured:
             return WordCardNote(
                 note: String(localized: "AI not configured — pick a model in Settings"),
-                subtitle: String(localized: "\(systemPrefix) · AI not configured (pick a model in Settings)")
+                subtitle: String(localized: "\(prefix) · AI not configured (pick a model in Settings)")
             )
         }
     }
@@ -350,14 +430,18 @@ enum SentenceTranslationPolicy {
         return isDemo ? nil : .glossPop
     }
 
+    /// Source label for on-device instant translations, shared by sentence footers and quick word cards.
+    static func instantEngineLabel(for engine: InstantSentenceEngine) -> String {
+        let label = engine == .macOS ? String(localized: "System translation") : engine.label
+        return label + String(localized: " · on-device")
+    }
+
     static func instantSubtitle(
         for translation: InstantSentenceTranslation,
         status: InstantSubtitleStatus = .finished,
         engine: InstantSentenceEngine = .macOS
     ) -> Subtitle {
-        let label = engine == .macOS ? String(localized: "System translation") : engine.label
-        let provenance = String(localized: " · on-device")
-        var base = "\(translation.sourceCode) → \(translation.targetCode) · \(label)\(provenance)"
+        var base = "\(translation.sourceCode) → \(translation.targetCode) · \(instantEngineLabel(for: engine))"
         if translation.wasCutShort {
             base += " · " + String(localized: "Translation cut short at the length limit")
         }

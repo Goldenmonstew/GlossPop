@@ -7,10 +7,12 @@ import XCTest
 enum CardSpeechTestSupport {
     static let britishVoice = SpeechVoice(identifier: "v.en-GB", language: "en-GB", name: "V", quality: .standard,
                                           isSystemDefault: true, isNovelty: false, isPersonal: false)
+    static let americanVoice = SpeechVoice(identifier: "v.en-US", language: "en-US", name: "V", quality: .standard,
+                                           isSystemDefault: true, isNovelty: false, isPersonal: false)
 
     /// A panel model with fixed settings instead of this machine's.
-    static func model(compact: Bool = false, firstLanguage: String = "zh-Hans") -> PanelModel {
-        PanelModel(compact: compact, firstLanguage: { firstLanguage })
+    static func model(compact: Bool = false, accentDisplay: AccentDisplay = .both) -> PanelModel {
+        PanelModel(compact: compact, accentDisplay: { accentDisplay })
     }
 
     static func controller(
@@ -55,52 +57,18 @@ final class CardSpeechTests: XCTestCase {
 
     // MARK: Passage side
 
-    func testExpectedBehaviourForeignSourceIsRead() {
+    func testExpectedBehaviourTheSourceIsReadInItsOwnLanguage() {
+        for language in ["en", "ja", "zh", "zh-TW"] {
+            XCTAssertEqual(
+                PassageSpeechPolicy.choice(sourceLanguage: language, likelyLanguage: nil),
+                .init(side: .source, language: language),
+                language
+            )
+        }
+        // A detected source language wins over any unconfident guess.
         XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "en", targetLanguage: "zh-Hans", firstLanguage: "zh-Hans"),
-            .init(side: .source, language: "en")
-        )
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "ja", targetLanguage: "en", firstLanguage: "en"),
-            .init(side: .source, language: "ja")
-        )
-    }
-
-    func testExpectedBehaviourSourceInTheFirstLanguageReadsTheTranslation() {
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "zh", targetLanguage: "en", firstLanguage: "zh-Hans"),
-            .init(side: .translation, language: "en")
-        )
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "zh-TW", targetLanguage: "en", firstLanguage: "zh-Hant"),
-            .init(side: .translation, language: "en")
-        )
-    }
-
-    func testEdgeCaseCrossScriptChineseKeepsTheScriptsApart() {
-        // Simplified reader, Traditional source translated into Simplified: the source is foreign.
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "zh-TW", targetLanguage: "zh-Hans", firstLanguage: "zh-Hans"),
-            .init(side: .source, language: "zh-TW")
-        )
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "zh-Hant", targetLanguage: "zh-Hans", firstLanguage: "zh-Hans"),
+            PassageSpeechPolicy.choice(sourceLanguage: "zh-Hant", likelyLanguage: "en"),
             .init(side: .source, language: "zh-Hant")
-        )
-        // Traditional reader, Simplified source translated into Traditional: the source is foreign.
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "zh", targetLanguage: "zh-Hant", firstLanguage: "zh-Hant"),
-            .init(side: .source, language: "zh")
-        )
-        // Simplified reader, Simplified source translated into Traditional: the translation is foreign.
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "zh", targetLanguage: "zh-Hant", firstLanguage: "zh-Hans"),
-            .init(side: .translation, language: "zh-Hant")
-        )
-        // Undetected source with a translation in the other script: the translation is foreign.
-        XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "auto", targetLanguage: "zh-Hant", firstLanguage: "zh-Hans"),
-            .init(side: .translation, language: "zh-Hant")
         )
     }
 
@@ -115,14 +83,24 @@ final class CardSpeechTests: XCTestCase {
         XCTAssertFalse(generations.isCurrent(passage))
     }
 
-    func testEdgeCaseUndetectedSourceDecidesByTheTarget() {
+    func testEdgeCaseUndetectedSourceIsReadInTheLikelyLanguage() {
         XCTAssertEqual(
-            PassageSpeechPolicy.choice(sourceLanguage: "auto", targetLanguage: "en", firstLanguage: "zh-Hans"),
-            .init(side: .translation, language: "en")
+            PassageSpeechPolicy.choice(sourceLanguage: "auto", likelyLanguage: "en"),
+            .init(side: .source, language: "en")
         )
-        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "auto", targetLanguage: "zh-Hans", firstLanguage: "zh-Hans"))
-        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "auto", targetLanguage: "auto", firstLanguage: "zh-Hans"))
-        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "zh", targetLanguage: "auto", firstLanguage: "zh-Hans"))
+        XCTAssertEqual(
+            PassageSpeechPolicy.choice(sourceLanguage: "auto", likelyLanguage: "zh"),
+            .init(side: .source, language: "zh")
+        )
+        XCTAssertEqual(
+            PassageSpeechPolicy.choice(sourceLanguage: "und", likelyLanguage: "fr"),
+            .init(side: .source, language: "fr")
+        )
+        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "auto", likelyLanguage: nil))
+        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "auto", likelyLanguage: "und"))
+        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "auto", likelyLanguage: ""))
+        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "auto", likelyLanguage: "auto"))
+        XCTAssertNil(PassageSpeechPolicy.choice(sourceLanguage: "", likelyLanguage: nil))
     }
 
     func testExpectedBehaviourTranslationIsReadOnlyOnceFinished() {
@@ -144,16 +122,19 @@ final class CardSpeechTests: XCTestCase {
     // MARK: Card model
 
     @MainActor
-    func testExpectedBehaviourPanelModelOffersAPassageOnlyOnTranslationCards() {
+    func testExpectedBehaviourPanelModelOffersTheSourcePassageFromTheFirstFrame() {
         let model = CardSpeechTestSupport.model()
-        model.firstLanguage = { "zh-Hans" }
-        let context = PanelRequestContext(cardID: UUID(), source: "会议很长。", kind: .sentence,
+        let id = UUID()
+        let context = PanelRequestContext(cardID: id, source: "会议很长。", kind: .sentence,
                                           sourceLanguage: "zh", targetLanguage: "en")
+        let expected = CardSpeechRequest(id: .passage(card: id, side: .source), text: "会议很长。", language: "zh")
         model.beginCard(context: context)
+        XCTAssertEqual(model.passageRequest, expected)
+        model.refining = true
         model.refined = "The meeting"
-        XCTAssertNil(model.passageRequest, "the translation is still streaming")
+        XCTAssertEqual(model.passageRequest, expected)
         model.finishedTranslation = "The meeting was long."
-        XCTAssertEqual(model.passageRequest?.text, "The meeting was long.")
+        XCTAssertEqual(model.passageRequest, expected)
 
         model.systemEntry = SystemDictionary.Entry(headword: "会议", pronunciation: "huìyì", body: "", hasCJK: true)
         XCTAssertNil(model.passageRequest, "word cards read their headword instead")
@@ -165,7 +146,7 @@ final class CardSpeechTests: XCTestCase {
     }
 
     @MainActor
-    func testExpectedBehaviourPassageWordLimitUsesOnlyTheSpokenSide() async throws {
+    func testExpectedBehaviourAPassageOverTheWordLimitIsReadButNotTokenised() async throws {
         let model = CardSpeechTestSupport.model()
         let frenchVoice = SpeechVoice(identifier: "v.fr-FR", language: "fr-FR", name: "V", quality: .standard,
                                      isSystemDefault: true, isNovelty: false, isPersonal: false)
@@ -182,12 +163,6 @@ final class CardSpeechTests: XCTestCase {
         let source = try XCTUnwrap(model.passageRequest)
         XCTAssertEqual(source.id, .passage(card: cardID, side: .source))
         XCTAssertNil(model.tokenisedSide)
-
-        model.firstLanguage = { "en" }
-        let translation = try XCTUnwrap(model.passageRequest)
-        XCTAssertEqual(translation.id, .passage(card: cardID, side: .translation))
-        XCTAssertEqual(model.tokenisedSide?.side, .translation)
-        XCTAssertEqual(model.tokenisedSide?.text, translation.text)
     }
 
     @MainActor
@@ -199,7 +174,7 @@ final class CardSpeechTests: XCTestCase {
         let source = Array(repeating: "word", count: raisedLimit).joined(separator: " ")
 
         let standard = CardSpeechTestSupport.model()
-        let raised = PanelModel(compact: false, firstLanguage: { "zh-Hans" }, maxTokenisedWords: raisedLimit)
+        let raised = PanelModel(compact: false, maxTokenisedWords: raisedLimit)
         for model in [standard, raised] {
             model.speech = speech
             model.beginCard(context: PanelRequestContext(
@@ -235,7 +210,7 @@ final class CardSpeechTests: XCTestCase {
         let speech = CardSpeechTestSupport.controller(synthesiser: fake)
         await speech.loadVoices().value
         let spanStore = PassageSpansStore(compute: { _, _ in [] })
-        let model = PanelModel(compact: false, firstLanguage: { "fr" }, passageSpans: spanStore)
+        let model = PanelModel(compact: false, passageSpans: spanStore)
         model.speech = speech
         let card = UUID()
         let text = "A short sentence."
@@ -276,9 +251,80 @@ final class CardSpeechTests: XCTestCase {
 
     @MainActor
     func testExpectedBehaviourThePanelModelTakesItsSettingsFromTheCaller() {
-        let model = PanelModel(compact: true, firstLanguage: { "ja" })
+        let model = PanelModel(compact: true, accentDisplay: { .american })
         XCTAssertTrue(model.compact)
-        XCTAssertEqual(model.firstLanguage(), "ja")
-        XCTAssertFalse(CardSpeechTestSupport.model().compact)
+        XCTAssertEqual(model.accentDisplay(), .american)
+        let standard = CardSpeechTestSupport.model()
+        XCTAssertFalse(standard.compact)
+        XCTAssertEqual(standard.accentDisplay(), .both)
+    }
+
+    @MainActor
+    func testExpectedBehaviourAnEnglishSourceIsReadAndTappableWhileTheTranslationStreams() async throws {
+        let speech = CardSpeechTestSupport.controller()
+        await speech.loadVoices().value
+        let model = CardSpeechTestSupport.model()
+        model.speech = speech
+        let card = UUID()
+        let source = "Please record the meeting."
+        model.beginCard(context: PanelRequestContext(
+            cardID: card, source: source, kind: .sentence, sourceLanguage: "en", targetLanguage: "zh-Hans"
+        ))
+        model.refining = true
+        model.refined = ""
+        XCTAssertNil(model.finishedTranslation)
+
+        let request = try XCTUnwrap(model.passageRequest)
+        XCTAssertEqual(request.id, .passage(card: card, side: .source))
+        XCTAssertEqual(request.text, source)
+        XCTAssertEqual(request.language, "en")
+        XCTAssertEqual(model.tokenisedSide?.side, .source)
+        XCTAssertEqual(model.tokenisedSide?.text, source)
+
+        model.refined = "请把会议"
+        XCTAssertEqual(model.passageRequest, request)
+
+        XCTAssertTrue(HeadwordReadings.shouldAutoReadSentence(
+            enabled: true,
+            isAid: false,
+            kind: .sentence,
+            isWordCard: false,
+            request: request,
+            translationUnderWay: true,
+            translationFinished: false,
+            voicesReady: true,
+            manualActionOnCard: false,
+            tokenisedSide: model.tokenisedSide,
+            lastAutoReadCardID: nil
+        ))
+    }
+
+    @MainActor
+    func testEdgeCaseAnUndetectedSourceIsReadInItsLikelyLanguageOrNotAtAll() async throws {
+        let speech = CardSpeechTestSupport.controller()
+        await speech.loadVoices().value
+        let model = CardSpeechTestSupport.model()
+        model.speech = speech
+        let source = "Please record the meeting."
+        let card = UUID()
+        model.beginCard(context: PanelRequestContext(
+            cardID: card, source: source, kind: .sentence,
+            sourceLanguage: "auto", targetLanguage: "zh-Hans", likelySourceLanguage: "en"
+        ))
+        model.finishedTranslation = "请把会议录下来。"
+
+        let request = try XCTUnwrap(model.passageRequest)
+        XCTAssertEqual(request.id, .passage(card: card, side: .source))
+        XCTAssertEqual(request.text, source)
+        XCTAssertEqual(request.language, "en")
+        XCTAssertEqual(model.tokenisedSide?.side, .source)
+
+        model.beginCard(context: PanelRequestContext(
+            cardID: UUID(), source: source, kind: .sentence,
+            sourceLanguage: "auto", targetLanguage: "zh-Hans", likelySourceLanguage: nil
+        ))
+        model.finishedTranslation = "请把会议录下来。"
+        XCTAssertNil(model.passageRequest)
+        XCTAssertNil(model.tokenisedSide)
     }
 }

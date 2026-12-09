@@ -254,9 +254,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private lazy var panel = TranslatePanelController(
-        speech: speech, monitorsDismissal: launchMode.monitorsPanelDismissal
-    )
+    private lazy var panel: TranslatePanelController = {
+        let controller = TranslatePanelController(speech: speech, monitorsDismissal: launchMode.monitorsPanelDismissal)
+        // Demo cards and the speech self-test click both accents' speakers, whatever this Mac's setting is.
+        if launchMode.isDemo { controller.model.accentDisplay = { .both } }
+        return controller
+    }()
     private var speechSelfTest: SpeechSelfTest?
     private var pronunciationLookup: Task<Void, Never>?
     private var lastAutoPlayedCardID: UUID?
@@ -290,7 +293,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                                       updaterDelegate: nil, userDriverDelegate: updateReminder)
     private var currentTranslation: Task<Void, Never>?
     private var requestSeq = 0
-    private var pendingAIWord: (source: String, kind: InputKind, src: String, tgt: String)?   // offline-miss "用 AI 解释一次" button
+    /// The lookup behind the offline-miss card's "Explain with AI" button; `likely` is the card's
+    /// `likelySourceLanguage`, so the rebuilt card reads an undetected source in the same voice.
+    private var pendingAIWord: (source: String, kind: InputKind, src: String, tgt: String, likely: String?)?
     let state = AppState()
 
     private var hotKeyOK = false
@@ -550,12 +555,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func presentDemoWord(_ source: String) {
-        let context = selectionContext(for: source, classified: InputClassifier.classify(source))
+        let classified = classifySelection(source)
+        let context = selectionContext(for: source, classified: classified)
         panel.model.beginCard(context: context)
         let id = requestSeq
+        let start = ContinuousClock().now
         currentTranslation = Task { [weak self] in
             guard let self else { return }
-            await self.runWordPhrase(id: id, context: context)
+            await self.runWordPhrase(
+                id: id, context: context,
+                recognisedSource: classified.confident ? classified.source : nil,
+                startedAt: start
+            )
             guard !Task.isCancelled, id == self.requestSeq else { return }
             self.panel.disarmDismissForDemo()
         }
@@ -576,9 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let usesLocalEngine = launchMode.demoTranslationEngine == .localModel
         let first = usesLocalEngine ? TargetLanguage.defaultFirst() : TargetLanguage.firstLanguage
         let second = usesLocalEngine ? TargetLanguage.defaultSecond(for: first) : TargetLanguage.secondLanguage
-        if usesLocalEngine {
-            panel.model.firstLanguage = { first }
-        } else {
+        if !usesLocalEngine {
             observePassageSpans()
             speech.loadVoices()
         }
@@ -588,7 +597,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         let context = PanelRequestContext(
             cardID: UUID(), source: source, kind: .sentence,
-            sourceLanguage: classified.confident ? classified.sourceCode : "auto", targetLanguage: target
+            sourceLanguage: classified.confident ? classified.sourceCode : "auto", targetLanguage: target,
+            likelySourceLanguage: classified.unconfidentGuess
         )
         let plan = launchMode.sentenceTranslationPlan(saved: .offlineOnly)
         if usesLocalEngine {
@@ -690,8 +700,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sourceLanguage: "en",
             targetLanguage: "zh-Hans"
         )
-        // The fixture's translation is in the first language so both speech controls read the source.
-        model.firstLanguage = { context.targetLanguage }
         model.beginCard(context: context)
         let analysis = demoSentenceAnalysis()
         model.analysis = analysis
@@ -818,6 +826,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastHotKeyFire = Date.distantPast
     private var captureInProgress = false
 
+    /// Created on first use, so a test host that never captures a selection never asks the spelling checkers.
+    private lazy var spellingEvidence = SpellingEvidence(service: SystemSpellingService())
+
+    /// Classifies a captured selection with the reader's languages read once, then reviews a word or phrase the
+    /// recogniser gave to a third language (`EnglishLoanwordPolicy`).
+    private func classifySelection(_ selection: String) -> ClassifiedInput {
+        let first = TargetLanguage.firstLanguage
+        let second = TargetLanguage.secondLanguage
+        let classified = InputClassifier.classify(selection, first: first, second: second)
+        return EnglishLoanwordPolicy.review(
+            classified, selection: selection, kind: launchMode.selectionKind(classifiedAs: classified.kind),
+            first: first, second: second, spelling: spellingEvidence, lookUp: SystemDictionary.lookup
+        )
+    }
+
     private func selectionContext(for source: String, classified: ClassifiedInput) -> PanelRequestContext {
         let target = TargetLanguage.displayCode(TargetLanguage.resolve(source: classified.source))
         // Source detection is unreliable for short words, so use "auto" when uncertain.
@@ -826,7 +849,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             source: source,
             kind: launchMode.selectionKind(classifiedAs: classified.kind),
             sourceLanguage: classified.confident ? classified.sourceCode : "auto",
-            targetLanguage: target
+            targetLanguage: target,
+            likelySourceLanguage: classified.unconfidentGuess
         )
     }
 
@@ -854,7 +878,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard TranslationFlowPolicy.acceptsCapture(requestID: id, currentRequestID: requestSeq) else { return }
         switch capture {
         case .text(let selection, _):
-            let classified = InputClassifier.classify(selection)
+            let classified = classifySelection(selection)
             let context = selectionContext(for: selection, classified: classified)
             panel.model.beginCard(context: context)
 
@@ -869,7 +893,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     )
                 } else {
                     // Word / phrase → mode-driven: system dictionary and/or AI bilingual dictionary.
-                    await self.runWordPhrase(id: id, context: context)
+                    await self.runWordPhrase(
+                        id: id, context: context,
+                        recognisedSource: classified.confident ? classified.source : nil,
+                        startedAt: start
+                    )
                 }
             }
         case .accessibilityDenied:
@@ -888,9 +916,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Show a single-line card (messages / prompts).
-    private func present(instant: String, subtitle: String, action: CardAction = .none, reusesCard: Bool = false) {
-        panel.model.beginCard(context: nil)
+    /// Show a single-line card (messages / prompts). `keepsContext` keeps the card's selection, so a
+    /// word or phrase lookup that ended in a message still offers what needs only the selection (the
+    /// Cambridge Dictionary link, the speaker for the original).
+    private func present(
+        instant: String, subtitle: String, action: CardAction = .none,
+        reusesCard: Bool = false, keepsContext: Bool = false
+    ) {
+        panel.model.beginCard(context: keepsContext ? panel.model.context : nil)
         panel.model.instant = instant
         panel.model.subtitle = subtitle
         panel.model.action = action
@@ -899,21 +932,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Word / phrase dictionary (macOS system + AI bilingual, mode-driven)
 
-    private func presentNeedsModel(reusesCard: Bool = false) {
+    private func presentNeedsModel(reusesCard: Bool = false, keepsContext: Bool = false) {
         let card = TranslationFlowPolicy.missingModelCard(for: BYOKConfig.readiness)
-        presentSettingsMessage(card, reusesCard: reusesCard)
+        presentSettingsMessage(card, reusesCard: reusesCard, keepsContext: keepsContext)
     }
 
     private func presentSettingsMessage(
         _ card: TranslationFlowPolicy.MessageCard,
         destination: SentenceTranslationPolicy.SettingsDestination? = .glossPop,
-        reusesCard: Bool
+        reusesCard: Bool,
+        keepsContext: Bool = false
     ) {
         if let destination, speechSelfTest == nil {
             panel.onOpenSettings = { [weak self] in self?.openCardSettings(destination) }
         }
         present(instant: card.title, subtitle: card.detail, action: destination == nil ? .none : .openSettings,
-                reusesCard: reusesCard)
+                reusesCard: reusesCard, keepsContext: keepsContext)
     }
 
     private func openCardSettings(_ destination: SentenceTranslationPolicy.SettingsDestination) {
@@ -1033,6 +1067,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard speechSelfTest == nil else { return }
+        if case let .openDictionary(cardID) = event {
+            openDictionary(cardID: cardID)
+            return
+        }
         do {
             let outcome = try PanelResultActionPerformer.perform(
                 event,
@@ -1072,10 +1110,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .setSaved:
                 message = String(localized: "Couldn't update the vocabulary library.")
                 kind = .vocabulary
-            case .toggleSpeech, .tapWord:
+            case .toggleSpeech, .tapWord, .openDictionary:
                 return
             }
             showResultActionError(message, error: error, kind: kind)
+        }
+    }
+
+    /// Opens the card's Cambridge Dictionary page in the browser and closes the card, as the card's Open
+    /// Settings button does. A failure keeps the card and says so in its footer.
+    private func openDictionary(cardID: UUID) {
+        let readerLanguage = CambridgeDictionaryLink.readerLanguage(
+            first: TargetLanguage.firstLanguage, second: TargetLanguage.secondLanguage
+        )
+        do {
+            guard try PanelResultActionPerformer.openDictionary(
+                cardID, currentCardID: panel.model.context?.cardID,
+                link: panel.model.dictionaryTerm.flatMap {
+                    CambridgeDictionaryLink.url(term: $0, readerLanguage: readerLanguage)
+                },
+                open: { NSWorkspace.shared.open($0) }
+            ) else { return }
+            panel.dismiss()
+        } catch {
+            showResultActionError(
+                String(localized: "Couldn't open Cambridge Dictionary."), error: error, kind: .dictionaryLink
+            )
         }
     }
 
@@ -1097,7 +1157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return false }
         if t.hasPrefix("(in "), t.hasSuffix(")") { return false }
-        return t.caseInsensitiveCompare(source) != .orderedSame
+        return t.caseInsensitiveCompare(source.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame
     }
 
     private func entryHasContent(_ e: DictionaryEntry, source: String) -> Bool {
@@ -1131,8 +1191,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return nil
     }
 
+    private enum AIDictionaryOutcome {
+        case cancelled
+        case succeeded
+        case missingModel
+        case noResult(any StructuredRefineEngine)
+        case failed(any StructuredRefineEngine, any Error)
+    }
+
     /// Word/phrase routing per DictionaryMode: offline-only NEVER auto-sends to the cloud.
-    private func runWordPhrase(id: Int, context: PanelRequestContext) async {
+    private func runWordPhrase(
+        id: Int, context: PanelRequestContext,
+        recognisedSource: Locale.Language? = nil,
+        startedAt: ContinuousClock.Instant = ContinuousClock().now
+    ) async {
         guard !Task.isCancelled, id == requestSeq else { return }
         let source = context.source
         let kind = context.kind
@@ -1157,104 +1229,322 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !launchMode.isDemo {
                 HistoryStore.record(source: source, result: sys.body.isEmpty ? sys.headword : sys.body, subtitle: sysSubtitle)
             }
-            if mode.alwaysAI { await runAIDictionary(id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: true) }
+            if mode.alwaysAI {
+                _ = await runAIDictionary(id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: true)
+            }
             return
         }
         // System miss (or system off).
         if mode.autoAI {
+            // The AI dictionary needs a ready model of the user's own (`structuredRefiner`).
+            let hasAIDictionaryEngine = BYOKConfig.isReady
             resetWordCard()
             panel.model.aiState = .loading
             panel.model.subtitle = String(localized: "Querying the AI dictionary…")
             panel.present()
-            startPronunciationLookup()
-            await runAIDictionary(id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: false)
+            // Without one this card turns into a plain translation or a message at once, so it offers no
+            // headword speakers that automatic reading would start and the next card would cut off.
+            if hasAIDictionaryEngine { startPronunciationLookup() }
+
+            if TranslationFlowPolicy.offersQuickTranslation(
+                dictionaryMode: mode,
+                sentenceMode: SentenceTranslationConfig.mode,
+                hasAIDictionaryEngine: hasAIDictionaryEngine
+            ) {
+                let engine = LocalTranslationSettings.engine(
+                    defaults: .standard, supportsSystemTranslation: AppleSentenceTranslator.isSupported
+                )
+                let quickLabel = SentenceTranslationPolicy.instantEngineLabel(for: engine)
+                let request = InstantSentenceRequest(
+                    text: context.source, sourceLanguage: recognisedSource, targetCode: context.targetLanguage
+                )
+                let stage = SentenceInstantStage(
+                    id: id, context: context, plan: .instantOnly, request: request, engine: engine,
+                    translator: instantTranslator(engine: engine, demoLanguages: nil),
+                    deadline: startedAt.advanced(by: .seconds(10)),
+                    onSnapshot: { [weak self] stage in
+                        self?.updateQuickWordTranslationSnapshot(stage, label: quickLabel)
+                    }
+                )
+                if stage.localConfiguration != nil { localInstantStage = stage }
+                defer { stage.stop() }
+
+                async let quickOutcome = runQuickWordTranslation(stage, label: quickLabel)
+                let aiOutcome = await runAIDictionary(
+                    id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: false
+                )
+                guard !Task.isCancelled, id == requestSeq else {
+                    // Stop before leaving scope so the stage does not outlive its card.
+                    stage.stop()
+                    return
+                }
+
+                switch aiOutcome {
+                case .cancelled:
+                    // Stop before leaving scope so the stage does not outlive its card.
+                    stage.stop()
+                    return
+                case .succeeded:
+                    // Stop the instant stage if nothing was shown yet so it does not outlive its
+                    // card or jump above the completed AI dictionary entry.
+                    if panel.model.quickTranslation == nil {
+                        stage.stop()
+                        _ = await quickOutcome
+                        return
+                    }
+                    let quickText = await quickOutcome
+                    guard !Task.isCancelled, id == requestSeq else { return }
+                    if quickText == nil, panel.model.quickTranslation == nil {
+                        panel.model.subtitle = String(localized: "AI dictionary\(panel.model.aiProvenance)")
+                        panel.refresh()
+                    }
+                case .missingModel, .noResult, .failed:
+                    let quickText = await quickOutcome
+                    guard !Task.isCancelled, id == requestSeq else { return }
+                    if let quickText {
+                        if panel.model.aiState == .loading {
+                            presentWordCardAIFailure(aiOutcome, prefix: quickLabel, refresh: false)
+                        }
+                        if panel.model.aiState != .done {
+                            publishPlainResultActions(quickText, allowsVocabulary: true)
+                            panel.refresh()
+                        }
+                        if !launchMode.isDemo {
+                            HistoryStore.record(source: source, result: quickText, subtitle: panel.model.subtitle)
+                        }
+                    } else {
+                        await settleAIDictionaryWithoutQuick(
+                            aiOutcome, id: id, source: source, src: src, tgt: tgt
+                        )
+                    }
+                }
+            } else {
+                let aiOutcome = await runAIDictionary(
+                    id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: false
+                )
+                guard !Task.isCancelled, id == requestSeq else { return }
+                await settleAIDictionaryWithoutQuick(
+                    aiOutcome, id: id, source: source, src: src, tgt: tgt
+                )
+            }
         } else {
             let allowsAI = launchMode.allowsAIWordLookup
-            if allowsAI { pendingAIWord = (source, kind, src, tgt) }
+            if allowsAI { pendingAIWord = (source, kind, src, tgt, context.likelySourceLanguage) }
             present(
                 instant: String(localized: "“\(source)” isn't in the system dictionary."),
                 subtitle: allowsAI ? String(localized: "Enable more dictionaries in Dictionary.app, or —") : "",
-                action: allowsAI ? .aiDictionary : .none
+                action: allowsAI ? .aiDictionary : .none,
+                keepsContext: true
             )
         }
     }
 
-    /// AI bilingual dictionary (definition in 第二语言, meaning in 第一语言). `hasSystem`: a system entry is
-    /// already shown above (progressive append); otherwise the AI card is the primary result.
-    /// Fallback ladder (parity with v0.1.13): no BYOK → Apple FM plain translation; structured
-    /// miss/failure with no system entry → plain translation on the SAME engine (provenance preserved).
-    private func runAIDictionary(id: Int, kind: InputKind, source: String, src: String, tgt: String,
-                                 hasSystem: Bool) async {
-        guard !Task.isCancelled, id == requestSeq else { return }
-        let sysPrefix = String(localized: "System dictionary · offline")
-        guard let engine = structuredRefiner() else {
-            if hasSystem {
-                let missing = TranslationFlowPolicy.missingModelWordNote(
-                    for: BYOKConfig.readiness, systemPrefix: sysPrefix)
-                panel.model.aiState = .failed
-                panel.model.aiNote = missing.note
-                panel.model.essentialSubtitle = true
-                panel.model.subtitle = missing.subtitle
-                panel.refresh()
-            } else {
-                let refiner = await activeRefiner()   // FM-only machine: plain translation, like v0.1.13
-                guard !Task.isCancelled, id == requestSeq else { return } // re-guard AFTER the await
-                if let refiner {
-                    await runPrimary(id: id, source: source, src: src, tgt: tgt, refiner: refiner, reusesCard: true)
-                } else {
-                    presentNeedsModel()
-                }
+    private func updateQuickWordTranslationSnapshot(_ stage: SentenceInstantStage, label: String) {
+        guard acceptsInstantUpdate(stage) else { return }
+        guard case .streaming(let translation, _) = stage.state.presentation else { return }
+        guard meaningful(translation.text, source: stage.context.source) else { return }
+        if panel.model.aiState == .done, panel.model.quickTranslation == nil { return }
+        panel.model.quickTranslation = QuickTranslation(text: translation.text, label: label, isFinished: false)
+        if panel.model.aiState != .done {
+            publishStreamingCopy(translation.text)
+        }
+        panel.refreshWhileStreaming()
+    }
+
+    private func runQuickWordTranslation(_ stage: SentenceInstantStage, label: String) async -> String? {
+        guard let result = await stage.result(), acceptsInstantUpdate(stage) else { return nil }
+        switch result {
+        case .translated(let translation):
+            let text = translation.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard meaningful(text, source: stage.context.source) else {
+                clearUnavailableQuickTranslation()
+                return nil
             }
+            if panel.model.aiState == .done, panel.model.quickTranslation == nil { return nil }
+            panel.model.quickTranslation = QuickTranslation(text: text, label: label, isFinished: true)
+            if panel.model.aiState != .done {
+                // Only allow saving to Vocabulary once the AI section has failed; while AI is still
+                // loading, saving would occupy the vocabulary entry's aiEntry slot and block enrichment.
+                publishPlainResultActions(text, allowsVocabulary: panel.model.aiState == .failed)
+            }
+            panel.refresh()
+            autoPlayIfEligible()
+            return text
+        case .unavailable:
+            clearUnavailableQuickTranslation()
+            return nil
+        }
+    }
+
+    private func clearUnavailableQuickTranslation() {
+        guard panel.model.quickTranslation != nil else { return }
+        panel.model.quickTranslation = nil
+        if panel.model.aiState != .done {
+            applyResultPayload(nil)
+        }
+        panel.refresh()
+    }
+
+    /// Shows the AI-section failure or no-result note and essential footer on a word card that
+    /// already displays a system entry or quick translation.
+    private func presentWordCardAIFailure(
+        _ outcome: AIDictionaryOutcome, prefix: String, refresh: Bool = true
+    ) {
+        switch outcome {
+        case .cancelled, .succeeded:
             return
+        case .missingModel:
+            let missing = TranslationFlowPolicy.missingModelWordNote(
+                for: BYOKConfig.readiness, prefix: prefix
+            )
+            panel.model.aiState = .failed
+            panel.model.aiNote = missing.note
+            panel.model.essentialSubtitle = true
+            panel.model.subtitle = missing.subtitle
+        case .noResult(let engine):
+            panel.model.aiState = .failed   // AI miss (empty/echo); system or quick entry stays
+            panel.model.aiNote = String(localized: "AI dictionary: no result")
+            panel.model.essentialSubtitle = true
+            panel.model.subtitle = String(localized: "\(prefix) · AI dictionary: no result\(engine.provenance)")
+        case .failed(let engine, let error):
+            panel.model.aiState = .failed
+            panel.model.aiNote = String(localized: "AI dictionary failed")
+            panel.model.essentialSubtitle = true
+            panel.model.subtitle = String(
+                localized: "\(prefix) · AI dictionary failed\(engine.provenance) · \(TransportErrorDescription.message(for: error))"
+            )
+        }
+        if refresh { panel.refresh() }
+    }
+
+    /// AI bilingual dictionary (definition in 第二语言, meaning in 第一语言). `hasSystem`: a system entry is
+    /// already shown above (progressive append); otherwise a quick translation may already be on screen.
+    /// When neither is shown on failure, leaves the AI section loading and returns the outcome so the
+    /// caller can either attach the note once a quick translation lands or call
+    /// `settleAIDictionaryWithoutQuick`.
+    private func runAIDictionary(
+        id: Int, kind: InputKind, source: String, src: String, tgt: String, hasSystem: Bool
+    ) async -> AIDictionaryOutcome {
+        guard !Task.isCancelled, id == requestSeq else { return .cancelled }
+        let sysPrefix = String(localized: "System dictionary · offline")
+        func wordCardPrefix() -> String? {
+            hasSystem ? sysPrefix : panel.model.quickTranslation?.label
+        }
+        guard let engine = structuredRefiner() else {
+            let outcome = AIDictionaryOutcome.missingModel
+            if let prefix = wordCardPrefix() { presentWordCardAIFailure(outcome, prefix: prefix) }
+            return outcome
         }
         if panel.model.aiState != .loading { panel.model.aiState = .loading; panel.refresh() }
+        let cardID = panel.model.context?.cardID
+        let slowHintTask = Task { @MainActor [weak self] in
+            do {
+                try await ContinuousClock().sleep(for: TranslationFlowPolicy.aiDictionarySlowHintDelay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, let cardID,
+                  SentenceTranslationPolicy.acceptsInstantUpdate(
+                      requestID: id, currentRequestID: self.requestSeq,
+                      cardID: cardID, currentCardID: self.panel.model.context?.cardID,
+                      isCancelled: Task.isCancelled
+                  ),
+                  self.panel.model.aiState == .loading else {
+                return
+            }
+            self.panel.model.aiWaitingLong = true
+            self.panel.refresh()
+        }
+        defer { slowHintTask.cancel() }
+
+        let structuredKind: InputKind = kind == .sentence ? .word : kind
+        let firstLanguage = TargetLanguage.firstLanguage
+        let secondLanguage = TargetLanguage.secondLanguage
         do {
-            let result = try await engine.structured(kind: kind == .sentence ? .word : kind, source: source,
-                                                     firstLanguage: TargetLanguage.firstLanguage,
-                                                     secondLanguage: TargetLanguage.secondLanguage)
-            guard !Task.isCancelled, id == requestSeq else { return }
+            let result = try await TranslationFlowPolicy.withTimeLimit(
+                TranslationFlowPolicy.aiDictionaryTimeout,
+                timeoutError: TranslationFlowPolicy.AIDictionaryTimeoutError(
+                    seconds: TranslationFlowPolicy.aiDictionaryTimeoutSeconds
+                )
+            ) {
+                try await engine.structured(
+                    kind: structuredKind,
+                    source: source,
+                    firstLanguage: firstLanguage,
+                    secondLanguage: secondLanguage
+                )
+            }
+            guard !Task.isCancelled, id == requestSeq else { return .cancelled }
+            panel.model.aiWaitingLong = false
             if case .dictionary(let entry) = result, entryHasContent(entry, source: source) {
                 panel.model.aiEntry = sanitized(entry)
                 panel.model.aiProvenance = engine.provenance
                 panel.model.aiState = .done
                 autoPlayIfEligible()
                 // Honest provenance in the footer + history (don't label a cloud AI result as offline).
-                panel.model.subtitle = hasSystem ? String(localized: "\(sysPrefix) + AI dictionary\(engine.provenance)") : String(localized: "AI dictionary\(engine.provenance)")
+                let prefix = wordCardPrefix()
+                panel.model.subtitle = prefix.map { String(localized: "\($0) + AI dictionary\(engine.provenance)") }
+                    ?? String(localized: "AI dictionary\(engine.provenance)")
+                panel.model.essentialSubtitle = false
                 publishWordResultActions(enrichSavedEntry: true)
                 panel.refresh()
                 if !hasSystem {   // the system hit already recorded this lookup — don't double-record
                     let summary = aiSummary(entry, source: source) ?? source
                     if summary != source { HistoryStore.record(source: source, result: summary, subtitle: panel.model.subtitle) }
                 }
-            } else if hasSystem {
-                panel.model.aiState = .failed   // AI miss (empty/echo); system entry stays
-                panel.model.aiNote = String(localized: "AI dictionary: no result")
-                panel.model.essentialSubtitle = true
-                panel.model.subtitle = String(localized: "\(sysPrefix) · AI dictionary: no result\(engine.provenance)")
-                panel.refresh()
-            } else {
-                // AI dictionary came back empty → plain translation on the same engine (old behavior).
-                await runPrimary(id: id, source: source, src: src, tgt: tgt, refiner: engine, reusesCard: true)
+                return .succeeded
             }
+            let outcome = AIDictionaryOutcome.noResult(engine)
+            if let prefix = wordCardPrefix() { presentWordCardAIFailure(outcome, prefix: prefix) }
+            return outcome
         } catch {
-            guard !Task.isCancelled, id == requestSeq else { return }
-            if hasSystem {
-                panel.model.aiState = .failed
-                panel.model.aiNote = String(localized: "AI dictionary failed")
-                panel.model.essentialSubtitle = true
-                panel.model.subtitle = String(localized: "\(sysPrefix) · AI dictionary failed\(engine.provenance) · \(TransportErrorDescription.message(for: error))")
-                panel.refresh()
+            guard !Task.isCancelled, id == requestSeq else { return .cancelled }
+            panel.model.aiWaitingLong = false
+            let outcome = AIDictionaryOutcome.failed(engine, error)
+            if let prefix = wordCardPrefix() { presentWordCardAIFailure(outcome, prefix: prefix) }
+            return outcome
+        }
+    }
+
+    /// Settles a non-success AI dictionary lookup when neither a system entry nor a quick translation
+    /// is shown: no engine → Apple Foundation Models plain translation or the needs-model card;
+    /// no result, content failure, or HTTP 400/408 → plain stream on the same engine; anything else →
+    /// the failure card at once.
+    private func settleAIDictionaryWithoutQuick(
+        _ outcome: AIDictionaryOutcome, id: Int, source: String, src: String, tgt: String
+    ) async {
+        guard !Task.isCancelled, id == requestSeq else { return }
+        switch outcome {
+        case .cancelled, .succeeded:
+            return
+        case .missingModel:
+            let refiner = await activeRefiner()   // FM-only machine: plain translation
+            guard !Task.isCancelled, id == requestSeq else { return } // re-guard AFTER the await
+            if let refiner {
+                await runPrimary(id: id, source: source, src: src, tgt: tgt, refiner: refiner, reusesCard: true)
             } else {
-                // Structured call failed → plain translation on the same engine; its own error path is honest.
+                presentNeedsModel(reusesCard: true, keepsContext: true)
+            }
+        case .noResult(let engine):
+            // AI dictionary came back empty or echoed the term → plain translation on the same engine.
+            await runPrimary(id: id, source: source, src: src, tgt: tgt, refiner: engine, reusesCard: true)
+        case .failed(let engine, let error):
+            if TranslationFlowPolicy.shouldFallBackToPlainTranslation(after: error) {
                 await runPrimary(id: id, source: source, src: src, tgt: tgt, refiner: engine, reusesCard: true)
+            } else {
+                resetWordCard()
+                let subtitle = String(
+                    localized: "AI dictionary failed (\(engine.label)\(engine.provenance)) · \(TransportErrorDescription.message(for: error))"
+                )
+                showModelTranslationFailure(source: source, subtitle: subtitle)
             }
         }
     }
 
-    /// Triggered by the "用 AI 解释一次" button on an offline-miss card.
+    /// Triggered by the "Explain with AI" button on an offline-miss card.
     private func runAIDictionaryButton() {
         guard launchMode.allowsAIWordLookup, panel.model.action == .aiDictionary,
-              let (source, kind, src, tgt) = pendingAIWord else { return }
+              let (source, kind, src, tgt, likely) = pendingAIWord else { return }
         pendingAIWord = nil
         cancelCurrentTranslation()
         let id = requestSeq
@@ -1264,16 +1554,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 source: source,
                 kind: kind,
                 sourceLanguage: src,
-                targetLanguage: tgt
+                targetLanguage: tgt,
+                likelySourceLanguage: likely
             )
         )
         panel.model.aiState = .loading
         panel.model.subtitle = String(localized: "Querying the AI dictionary…")
         panel.refresh()
-        startPronunciationLookup()
+        // As on the automatic path: without a ready model the card is replaced at once.
+        if BYOKConfig.isReady { startPronunciationLookup() }
         currentTranslation = Task { [weak self] in
             guard let self else { return }
-            await self.runAIDictionary(id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: false)
+            let outcome = await self.runAIDictionary(
+                id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: false
+            )
+            guard !Task.isCancelled, id == self.requestSeq else { return }
+            await self.settleAIDictionaryWithoutQuick(
+                outcome, id: id, source: source, src: src, tgt: tgt
+            )
         }
     }
 
@@ -1620,10 +1918,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) {
         let context = stage.context
         let model = panel.model
-        if case .interrupted = status { failSentenceAutoRead() }
+        if case .interrupted = status { failSentenceAutoRead(stopsReading: false) }
         model.context = PanelRequestContext(
             cardID: context.cardID, source: context.source, kind: .sentence,
-            sourceLanguage: translation.sourceCode, targetLanguage: translation.targetCode
+            sourceLanguage: translation.sourceCode, targetLanguage: translation.targetCode,
+            likelySourceLanguage: context.likelySourceLanguage
         )
         model.refining = false
         model.refined = translation.text
@@ -1725,7 +2024,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     showModelTranslationFailure(source: source, subtitle: failure)
                     return
                 }
-                failSentenceAutoRead()
+                failSentenceAutoRead(stopsReading: false)
                 panel.model.refining = false
                 panel.model.refined = translation
                 panel.model.finishedTranslation = translation
@@ -1827,7 +2126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let partial = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !partial.isEmpty {
                     // Content streamed then interrupted → keep it; mark interrupted (don't retry/flicker).
-                    failSentenceAutoRead()
+                    failSentenceAutoRead(stopsReading: false)
                     panel.model.refining = false
                     panel.model.finishedTranslation = accumulated
                     panel.model.subtitle = String(localized: "Translation interrupted (\(refiner.label)\(refiner.provenance)) · \(TransportErrorDescription.message(for: error))")
@@ -1896,7 +2195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) {
         let deadline = requestedAt.advanced(by: PassageSpans.waitDuration(automatic: automatic))
         let cardID = request.id.cardID
-        let accent = SpeechConfig.accent
+        let accent = SpeechConfig.readingAccent
         let model = panel.model
         model.preparePassageSpans(accent: accent)
         let side = model.tokenisedSide
@@ -1914,7 +2213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let model = self.panel.model
             let current = PassageSpans.requestAfterWait(
                 request, current: model.passageRequest, side: model.tokenisedSide,
-                accent: SpeechConfig.accent, key: pending, spans: spans
+                accent: SpeechConfig.readingAccent, key: pending, spans: spans
             )
             self.submitPassage(current, automatic: automatic)
         }
@@ -1923,7 +2222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func submitPassage(_ request: CardSpeechRequest?, automatic: Bool) {
         if automatic {
             pendingAutoReadGeneration = nil
-            // The final translation can establish a different passage while spans are pending.
+            // The card's passage can change while spans are pending.
             guard request != nil else {
                 autoReadSentenceIfEligible()
                 return
@@ -1973,19 +2272,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                      automatic: true)
     }
 
-    private func failSentenceAutoRead() {
+    /// Ends automatic reading on the current sentence card after a failed or interrupted translation: none
+    /// starts on it any more. One under way stops only with `stopsReading`, when the tappable source leaves
+    /// the card; a kept partial translation leaves the source on screen, so its reading continues.
+    private func failSentenceAutoRead(stopsReading: Bool = true) {
         let model = panel.model
         guard let context = model.context, context.kind == .sentence else { return }
         model.sentenceAutoReadFailed = true
-        if lastAutoReadCardID == context.cardID, !model.speechActions.hadManualAction(on: context.cardID),
-           speech.state.speakingID?.cardID == context.cardID {
-            speech.stop()
-        }
+        guard stopsReading, lastAutoReadCardID == context.cardID,
+              !model.speechActions.hadManualAction(on: context.cardID),
+              speech.state.speakingID?.cardID == context.cardID else { return }
+        speech.stop()
     }
 
-    /// Keeps passage spans ready as the card, accent or first language changes.
+    /// Keeps passage spans ready as the card or the accent changes.
     private func observePassageSpans() {
-        let accent = SpeechConfig.accent
+        let accent = SpeechConfig.readingAccent
         withObservationTracking {
             panel.model.preparePassageSpans(accent: accent)
         } onChange: { [weak self] in
@@ -1993,16 +2295,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Task { @MainActor [weak self] in self?.observePassageSpans() }
         }
         guard defaultsObservation == nil else { return }
-        lastPassageSettings = PassageSpans.Settings(accent: accent, firstLanguage: panel.model.firstLanguage())
+        lastPassageSettings = PassageSpans.Settings(accent: accent)
         defaultsObservation = NotificationObservation(
             center: .default, name: UserDefaults.didChangeNotification
         ) { [weak self] in
             guard let self else { return }
-            let model = self.panel.model
-            let settings = PassageSpans.Settings(accent: SpeechConfig.accent, firstLanguage: model.firstLanguage())
+            let settings = PassageSpans.Settings(accent: SpeechConfig.readingAccent)
             guard settings != self.lastPassageSettings else { return }
             self.lastPassageSettings = settings
-            model.preparePassageSpans(accent: settings.accent)
+            self.panel.model.preparePassageSpans(accent: settings.accent)
         }
     }
 
@@ -2017,7 +2318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wordLookup?.cancel()
         let generation = panel.model.speechActions.beginManual(on: cardID)
         guard speech.beginToggle(id) else { return }
-        let accent = SpeechConfig.accent
+        let accent = SpeechConfig.readingAccent
         guard HeadwordReadings.isEnglish(tokenised.language) else {
             panel.model.wordCaption = nil
             if let request = SentenceSpeech.tokenRequest(
@@ -2068,7 +2369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let context = panel.model.context else { return }
         let cardID = context.cardID
         let term = context.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard HeadwordReadings.shouldLookUpGroups(sourceLanguage: context.sourceLanguage, headword: term) else {
+        guard HeadwordReadings.shouldLookUpGroups(
+            sourceLanguage: context.sourceLanguage, headword: term, likelyLanguage: context.likelySourceLanguage
+        ) else {
             applyPronunciationGroups([], cardID: cardID)
             return
         }
@@ -2112,39 +2415,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Reads the headword once per card when the user turned auto-play on. Called when the groups,
-    /// the AI entry or the voice list arrive; it speaks once all of them are in place.
+    /// Reads the headword once per card when the user turned auto-play on. Called when the groups, the
+    /// on-device translation, the AI entry or the voice list arrive; it speaks as soon as the card shows the
+    /// headword with its buttons, which on a dictionary miss is the selection itself.
     private func autoPlayIfEligible() {
-        guard let context = panel.model.context, let groups = panel.model.pronunciationGroups else { return }
         let model = panel.model
-        let visibleHeadword = model.systemEntry?.headword
-            ?? (model.aiState == .done ? model.aiEntry?.headword : nil)
-        let trimmed = visibleHeadword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let headword = trimmed.isEmpty ? context.source.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
-        let language = HeadwordReadings.language(
-            sourceLanguage: context.sourceLanguage, headword: headword, groups: groups
-        )
-        guard HeadwordReadings.shouldAutoPlay(
+        guard let request = model.autoPlayRequest(
             enabled: SpeechConfig.autoPlayWord,
             isAid: launchMode.isDemo,
-            kind: context.kind,
-            isWordCard: model.isWordCard,
-            headwordVisible: visibleHeadword != nil,
-            voicesReady: speech.hasLoadedVoices,
-            manualActionOnCard: model.speechActions.hadManualAction(on: context.cardID),
-            language: language,
-            groupsKnown: true,
-            cardID: context.cardID,
+            readingAccent: SpeechConfig.readingAccent,
             lastAutoPlayedCardID: lastAutoPlayedCardID
         ) else { return }
-        let request = HeadwordReadings.autoPlayRequest(
-            cardID: context.cardID, headword: headword, groups: groups, accent: SpeechConfig.accent,
-            accents: HeadwordReadings.labelledAccents(in: speech.voices)
-        )
         wordLookup?.cancel()
         _ = model.speechActions.begin()
         if speech.speak(request) {
-            lastAutoPlayedCardID = context.cardID
+            lastAutoPlayedCardID = request.id.cardID
         }
     }
 

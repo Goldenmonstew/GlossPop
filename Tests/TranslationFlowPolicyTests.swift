@@ -133,13 +133,13 @@ final class TranslationFlowPolicyTests: XCTestCase {
             TranslationFlowPolicy.missingModelCard(for: .ready),
             TranslationFlowPolicy.missingModelCard(for: .notConfigured))
         XCTAssertEqual(
-            TranslationFlowPolicy.missingModelWordNote(for: .ready, systemPrefix: "System"),
-            TranslationFlowPolicy.missingModelWordNote(for: .notConfigured, systemPrefix: "System"))
+            TranslationFlowPolicy.missingModelWordNote(for: .ready, prefix: "System"),
+            TranslationFlowPolicy.missingModelWordNote(for: .notConfigured, prefix: "System"))
     }
 
     func testExpectedBehaviourWordCardNamesTheUnconfirmedHostInNoteAndFooter() {
         let missing = TranslationFlowPolicy.missingModelWordNote(
-            for: .awaitingConfirmation(host: "relay.example.net"), systemPrefix: "System")
+            for: .awaitingConfirmation(host: "relay.example.net"), prefix: "System")
 
         XCTAssertEqual(
             missing.note,
@@ -153,12 +153,201 @@ final class TranslationFlowPolicyTests: XCTestCase {
     }
 
     func testExpectedBehaviourWordCardKeepsTheNotConfiguredNote() {
-        let missing = TranslationFlowPolicy.missingModelWordNote(for: .notConfigured, systemPrefix: "System")
+        let missing = TranslationFlowPolicy.missingModelWordNote(for: .notConfigured, prefix: "System")
 
         XCTAssertEqual(missing.note, String(localized: "AI not configured — pick a model in Settings"))
         XCTAssertEqual(
             missing.subtitle,
             String(localized: "\("System") · AI not configured (pick a model in Settings)"))
+    }
+
+    // MARK: - Quick word/phrase translation
+
+    func testExpectedBehaviourQuickTranslationTruthTable() {
+        let cases: [(DictionaryMode, SentenceTranslationMode, Bool, Bool)] = [
+            (.offline, .instantFirst, true, false),
+            (.offline, .offlineOnly, true, false),
+            (.offline, .modelOnly, true, false),
+            (.offline, .instantFirst, false, false),
+            (.offline, .offlineOnly, false, false),
+            (.offline, .modelOnly, false, false),
+
+            (.offlineThenAI, .instantFirst, true, true),
+            (.offlineThenAI, .offlineOnly, true, true),
+            (.offlineThenAI, .modelOnly, true, false),
+            (.offlineThenAI, .instantFirst, false, false),
+            (.offlineThenAI, .offlineOnly, false, false),
+            (.offlineThenAI, .modelOnly, false, false),
+
+            (.offlinePlusAI, .instantFirst, true, true),
+            (.offlinePlusAI, .offlineOnly, true, true),
+            (.offlinePlusAI, .modelOnly, true, false),
+            (.offlinePlusAI, .instantFirst, false, false),
+            (.offlinePlusAI, .offlineOnly, false, false),
+            (.offlinePlusAI, .modelOnly, false, false),
+
+            (.aiOnly, .instantFirst, true, true),
+            (.aiOnly, .offlineOnly, true, true),
+            (.aiOnly, .modelOnly, true, false),
+            (.aiOnly, .instantFirst, false, false),
+            (.aiOnly, .offlineOnly, false, false),
+            (.aiOnly, .modelOnly, false, false),
+        ]
+        XCTAssertEqual(cases.count, DictionaryMode.allCases.count * SentenceTranslationMode.allCases.count * 2)
+        for (dictionaryMode, sentenceMode, hasAIDictionaryEngine, expected) in cases {
+            XCTAssertEqual(
+                TranslationFlowPolicy.offersQuickTranslation(
+                    dictionaryMode: dictionaryMode,
+                    sentenceMode: sentenceMode,
+                    hasAIDictionaryEngine: hasAIDictionaryEngine
+                ),
+                expected,
+                "\(dictionaryMode) / \(sentenceMode) / hasEngine=\(hasAIDictionaryEngine)"
+            )
+        }
+    }
+
+    // MARK: - Structured dictionary fallback
+
+    func testExpectedBehaviourStructuredFallbackCoversContentFailuresAndRequestShapeHTTPStatuses() {
+        let fallbackErrors: [any Error] = [
+            RefineError.malformedStructuredResponse,
+            RefineError.emptyStructuredResult,
+            RefineError.http(statusCode: 400, host: "api.example.com"),
+            RefineError.http(statusCode: 408, host: "api.example.com"),
+        ]
+        for error in fallbackErrors {
+            XCTAssertTrue(
+                TranslationFlowPolicy.shouldFallBackToPlainTranslation(after: error),
+                "\(error)"
+            )
+        }
+
+        struct Unknown: Error {}
+        var failFastErrors: [any Error] = [401, 403, 404, 422, 429, 500, 502, 503, 504].map {
+            RefineError.http(statusCode: $0, host: "api.example.com")
+        }
+        failFastErrors += [
+            RefineError.invalidEndpoint("Invalid endpoint URL"),
+            RefineError.redirectRefused(target: "https://other.example.com"),
+            RefineError.message("upstream error"),
+            URLError(.timedOut),
+            URLError(.notConnectedToInternet),
+            URLError(.networkConnectionLost),
+            URLError(.cannotConnectToHost),
+            URLError(.appTransportSecurityRequiresSecureConnection),
+            TranslationFlowPolicy.AIDictionaryTimeoutError(seconds: 90),
+            Unknown(),
+        ]
+        for error in failFastErrors {
+            XCTAssertFalse(
+                TranslationFlowPolicy.shouldFallBackToPlainTranslation(after: error),
+                "\(error)"
+            )
+        }
+    }
+
+    // MARK: - AI dictionary time limit
+
+    func testExpectedBehaviourAIDictionaryTimeoutErrorFormatsTheElapsedLimit() {
+        let error = TranslationFlowPolicy.AIDictionaryTimeoutError(seconds: 90)
+        let expected = String(localized: "No answer within \(90) seconds")
+        XCTAssertEqual(error.errorDescription, expected)
+        XCTAssertEqual(error.localizedDescription, expected)
+    }
+
+    func testExpectedBehaviourTimeLimitReturnsFastResultAndPropagatesFastError() async throws {
+        let timeout = TranslationFlowPolicy.AIDictionaryTimeoutError(seconds: 90)
+        let clock = ContinuousClock()
+
+        let valueStart = clock.now
+        let value = try await TranslationFlowPolicy.withTimeLimit(.seconds(60), timeoutError: timeout) {
+            "fast"
+        }
+        XCTAssertEqual(value, "fast")
+        XCTAssertLessThan(valueStart.duration(to: clock.now), .seconds(2))
+
+        struct FastFailure: Error, Equatable, Sendable {}
+        let errorStart = clock.now
+        do {
+            let _: String = try await TranslationFlowPolicy.withTimeLimit(.seconds(60), timeoutError: timeout) {
+                throw FastFailure()
+            }
+            XCTFail("Expected FastFailure")
+        } catch let error as FastFailure {
+            XCTAssertEqual(error, FastFailure())
+        } catch {
+            XCTFail("Expected FastFailure, got \(error)")
+        }
+        XCTAssertLessThan(errorStart.duration(to: clock.now), .seconds(2))
+    }
+
+    func testExpectedBehaviourTimeLimitThrowsQuicklyAndCancelsSlowOperation() async {
+        let timeout = TranslationFlowPolicy.AIDictionaryTimeoutError(seconds: 90)
+        let cancelled = XCTestExpectation(description: "Slow operation cancelled")
+        let (pending, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            let _: String = try await TranslationFlowPolicy.withTimeLimit(.milliseconds(50), timeoutError: timeout) {
+                try await withTaskCancellationHandler {
+                    for await _ in pending {}
+                    try Task.checkCancellation()
+                    return "late"
+                } onCancel: {
+                    cancelled.fulfill()
+                    release.finish()
+                }
+            }
+            XCTFail("Expected timeout error")
+        } catch let error as TranslationFlowPolicy.AIDictionaryTimeoutError {
+            XCTAssertEqual(error, timeout)
+        } catch {
+            XCTFail("Expected AIDictionaryTimeoutError, got \(error)")
+        }
+
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(2))
+        let didCancel = await XCTWaiter.fulfillment(of: [cancelled], timeout: 1)
+        XCTAssertEqual(didCancel, .completed)
+    }
+
+    func testExpectedBehaviourCancellingTimeLimitCallerCancelsTheOperation() async {
+        let timeout = TranslationFlowPolicy.AIDictionaryTimeoutError(seconds: 90)
+        let started = XCTestExpectation(description: "Operation started")
+        let cancelled = XCTestExpectation(description: "Operation cancelled")
+        let (pending, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+
+        let task = Task {
+            try await TranslationFlowPolicy.withTimeLimit(.seconds(60), timeoutError: timeout) {
+                try await withTaskCancellationHandler {
+                    started.fulfill()
+                    for await _ in pending {}
+                    try Task.checkCancellation()
+                    return "never"
+                } onCancel: {
+                    cancelled.fulfill()
+                    release.finish()
+                }
+            }
+        }
+
+        let didStart = await XCTWaiter.fulfillment(of: [started], timeout: 1)
+        XCTAssertEqual(didStart, .completed)
+        task.cancel()
+        let didCancel = await XCTWaiter.fulfillment(of: [cancelled], timeout: 1)
+        XCTAssertEqual(didCancel, .completed)
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
     }
 }
 
@@ -590,6 +779,18 @@ final class SentenceTranslationPolicyTests: XCTestCase {
                 plan: .concurrent, systemResult: result, notifiedPairs: [], isDemo: false, appendingTo: "en → fr"
             ))
         }
+    }
+
+    func testExpectedBehaviourInstantEngineLabelMatchesSystemAndLocalWording() {
+        let provenance = String(localized: " · on-device")
+        XCTAssertEqual(
+            SentenceTranslationPolicy.instantEngineLabel(for: .macOS),
+            String(localized: "System translation") + provenance
+        )
+        XCTAssertEqual(
+            SentenceTranslationPolicy.instantEngineLabel(for: .localModel),
+            String(localized: "Local model") + provenance
+        )
     }
 
     func testExpectedBehaviourSystemSubtitlesShowProvenanceAndOnlyTheCurrentStatus() {

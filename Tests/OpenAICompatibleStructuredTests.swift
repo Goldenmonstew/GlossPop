@@ -476,6 +476,38 @@ final class OpenAICompatibleStructuredTests: XCTestCase {
         XCTAssertEqual(harness.sequence.requestCount, 1)
     }
 
+    func testTimedOutTransportDoesNotRetry() async throws {
+        let harness = makeHarness([
+            .failure(code: .timedOut),
+            .response(statusCode: 200, body: validDictionaryCompletion()),
+        ])
+        defer { harness.close() }
+
+        do {
+            _ = try await dictionaryResult(from: harness.engine)
+            XCTFail("Expected the timed-out request to fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        } catch {
+            XCTFail("Expected URLError.timedOut, got \(error)")
+        }
+
+        XCTAssertEqual(harness.sequence.requestCount, 1)
+    }
+
+    func testNonTimeoutTransportErrorRetriesOnceThenSucceeds() async throws {
+        let harness = makeHarness([
+            .failure(code: .networkConnectionLost),
+            .response(statusCode: 200, body: validDictionaryCompletion()),
+        ])
+        defer { harness.close() }
+
+        let result = try await dictionaryResult(from: harness.engine)
+
+        assertValidDictionary(result)
+        XCTAssertEqual(harness.sequence.requestCount, 2)
+    }
+
     func testCancelledTokenLimitFallbackPropagatesWithoutCaching() async throws {
         let harness = makeHarness([
             .response(statusCode: 400, body: upstreamErrorData("'max_tokens' is an unknown parameter.")),

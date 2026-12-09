@@ -335,7 +335,7 @@ final class AppLaunchModeTests: XCTestCase {
             calibrator: IPACalibrator(renderer: FakeSampleRenderer { _, _ in nil }),
             notificationCenter: NotificationCenter()
         )
-        let model = PanelModel(compact: false, firstLanguage: { "en" })
+        let model = PanelModel(compact: false)
         model.speech = speech
         _ = AppDelegate.prepareDemoSentence(in: model)
         let context = try XCTUnwrap(model.context)

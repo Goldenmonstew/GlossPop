@@ -278,6 +278,38 @@ final class AnthropicCompatibleEngineTests: XCTestCase {
 
         XCTAssertEqual(harness.sequence.requestCount, 1)
     }
+
+    func testStructuredTimedOutTransportDoesNotRetry() async throws {
+        let harness = anthropicHarness([
+            .failure(code: .timedOut),
+            .response(statusCode: 200, body: anthropicValidDictionaryResponse()),
+        ])
+        defer { harness.close() }
+
+        do {
+            _ = try await anthropicDictionaryResult(from: harness.engine)
+            XCTFail("Expected the timed-out request to fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        } catch {
+            XCTFail("Expected URLError.timedOut, got \(error)")
+        }
+
+        XCTAssertEqual(harness.sequence.requestCount, 1)
+    }
+
+    func testStructuredNonTimeoutTransportErrorRetriesOnceThenSucceeds() async throws {
+        let harness = anthropicHarness([
+            .failure(code: .networkConnectionLost),
+            .response(statusCode: 200, body: anthropicValidDictionaryResponse()),
+        ])
+        defer { harness.close() }
+
+        let result = try await anthropicDictionaryResult(from: harness.engine)
+
+        anthropicAssertValidDictionary(result)
+        XCTAssertEqual(harness.sequence.requestCount, 2)
+    }
 }
 
 private func anthropicEngine(

@@ -106,6 +106,7 @@ private struct SettingsSeed {
     let firstLang: String
     let secondLang: String
     let speechAccent: EnglishAccent
+    let accentDisplay: AccentDisplay
     let speechRate: SpeechRatePreset
     let autoPlayWord: Bool
     let autoReadSentence: Bool
@@ -149,6 +150,7 @@ private struct SettingsSeed {
             firstLang: TargetLanguage.firstLanguage,
             secondLang: TargetLanguage.secondLanguage,
             speechAccent: SpeechConfig.accent,
+            accentDisplay: SpeechConfig.accentDisplay,
             speechRate: SpeechConfig.rate,
             autoPlayWord: SpeechConfig.autoPlayWord,
             autoReadSentence: SpeechConfig.autoReadSentence,
@@ -201,6 +203,7 @@ private struct SettingsSeed {
             firstLang: "zh-Hans",
             secondLang: "en",
             speechAccent: .american,
+            accentDisplay: .both,
             speechRate: .normal,
             autoPlayWord: false,
             autoReadSentence: false,
@@ -335,6 +338,7 @@ private struct SettingsView: View {
     @State private var firstLang: String
     @State private var secondLang: String
     @State private var speechAccent: EnglishAccent
+    @State private var accentDisplay: AccentDisplay
     @State private var speechRate: SpeechRatePreset
     @State private var autoPlayWord: Bool
     @State private var autoReadSentence: Bool
@@ -384,6 +388,7 @@ private struct SettingsView: View {
         _firstLang = State(initialValue: seed.firstLang)
         _secondLang = State(initialValue: seed.secondLang)
         _speechAccent = State(initialValue: seed.speechAccent)
+        _accentDisplay = State(initialValue: seed.accentDisplay)
         _speechRate = State(initialValue: seed.speechRate)
         _autoPlayWord = State(initialValue: seed.autoPlayWord)
         _autoReadSentence = State(initialValue: seed.autoReadSentence)
@@ -551,6 +556,9 @@ private struct SettingsView: View {
             .onChange(of: secondLang) { if !isDemo { applyLanguages() } }
             .onChange(of: speechAccent) {
                 if !isDemo { SpeechConfig.accent = speechAccent }
+            }
+            .onChange(of: accentDisplay) {
+                if !isDemo { SpeechConfig.accentDisplay = accentDisplay }
             }
             .onChange(of: speechRate) {
                 if !isDemo { SpeechConfig.rate = speechRate }
@@ -913,10 +921,19 @@ private struct SettingsView: View {
 
     @ViewBuilder private var pronunciationSection: some View {
         Section("Pronunciation") {
-            Picker("English accent", selection: $speechAccent) {
-                Text("British").tag(EnglishAccent.british)
-                Text("American").tag(EnglishAccent.american)
+            Picker("Accents on word cards", selection: $accentDisplay) {
+                Text("British and American").tag(AccentDisplay.both)
+                Text("British only").tag(AccentDisplay.british)
+                Text("American only").tag(AccentDisplay.american)
             }
+            if accentDisplay == .both {
+                Picker("English accent", selection: $speechAccent) {
+                    Text("British").tag(EnglishAccent.british)
+                    Text("American").tag(EnglishAccent.american)
+                }
+            }
+            Text("Sentences, the words you click in them and automatic readings use this accent.")
+                .font(.caption).foregroundStyle(.secondary)
             Picker("Speaking speed", selection: $speechRate) {
                 Text("Normal").tag(SpeechRatePreset.normal)
                 Text("Slow").tag(SpeechRatePreset.slow)

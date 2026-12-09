@@ -331,7 +331,6 @@ final class SentenceSpeechTests: XCTestCase {
         let speech = CardSpeechTestSupport.controller()
         let model = CardSpeechTestSupport.model()
         model.speech = speech
-        model.firstLanguage = { "zh-Hans" }
         model.beginCard(context: PanelRequestContext(
             cardID: card, source: "Call it a day.", kind: .sentence, sourceLanguage: "en", targetLanguage: "zh-Hans"
         ))

@@ -576,6 +576,72 @@ final class PanelResultActionsTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), "unchanged")
     }
 
+    func testOpenDictionaryOpensTheCurrentCardsLinkOnce() throws {
+        let cardID = UUID()
+        let link = try XCTUnwrap(
+            URL(string: "https://dictionary.cambridge.org/search/direct/?datasetsearch=english&q=record")
+        )
+        var opened: [URL] = []
+
+        let didOpen = try PanelResultActionPerformer.openDictionary(
+            cardID,
+            currentCardID: cardID,
+            link: link
+        ) { url in
+            opened.append(url)
+            return true
+        }
+
+        XCTAssertTrue(didOpen)
+        XCTAssertEqual(opened, [link])
+        XCTAssertEqual(ResultCardEvent.openDictionary(cardID: cardID).cardID, cardID)
+    }
+
+    func testOpenDictionaryForAnotherCardOrWithoutALinkOpensNothing() throws {
+        let cardID = UUID()
+        let link = try XCTUnwrap(
+            URL(string: "https://dictionary.cambridge.org/search/direct/?datasetsearch=english&q=record")
+        )
+        var opened: [URL] = []
+        let opener: (URL) -> Bool = { url in
+            opened.append(url)
+            return true
+        }
+
+        XCTAssertFalse(try PanelResultActionPerformer.openDictionary(
+            cardID, currentCardID: UUID(), link: link, open: opener
+        ))
+        XCTAssertFalse(try PanelResultActionPerformer.openDictionary(
+            cardID, currentCardID: nil, link: link, open: opener
+        ))
+        XCTAssertFalse(try PanelResultActionPerformer.openDictionary(
+            cardID, currentCardID: cardID, link: nil, open: opener
+        ))
+        XCTAssertTrue(opened.isEmpty)
+    }
+
+    func testOpenDictionaryReportsABrowserThatDidNotOpen() throws {
+        let cardID = UUID()
+        let link = try XCTUnwrap(
+            URL(string: "https://dictionary.cambridge.org/search/direct/?datasetsearch=english&q=record")
+        )
+        var attempts = 0
+
+        XCTAssertThrowsError(
+            try PanelResultActionPerformer.openDictionary(
+                cardID,
+                currentCardID: cardID,
+                link: link
+            ) { _ in
+                attempts += 1
+                return false
+            }
+        ) { error in
+            XCTAssertEqual(error as? PanelResultActionError, .openDictionaryFailed)
+        }
+        XCTAssertEqual(attempts, 1)
+    }
+
     private var dictionaryEntry: DictionaryEntry {
         var entry = DictionaryEntry()
         entry.headword = "serendipity"

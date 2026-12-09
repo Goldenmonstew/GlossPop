@@ -20,7 +20,6 @@ enum PassageSpans {
 
     struct Settings: Equatable {
         let accent: EnglishAccent
-        let firstLanguage: String
     }
 
     /// Each lookup tags the sentence and reads the dictionary; limiting concurrency keeps the shared

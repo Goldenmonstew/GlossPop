@@ -35,10 +35,12 @@ enum HeadwordReadings {
     // MARK: Language
 
     /// Whether the system dictionary groups are worth looking up for this card: the source is English,
-    /// or undetected text written in Latin letters (short English words are often undetected).
-    static func shouldLookUpGroups(sourceLanguage: String, headword: String) -> Bool {
+    /// undetected text written in ASCII letters (short English words are often undetected), or undetected text in
+    /// Latin letters whose likely language is English ("jalapeño", "naïve").
+    static func shouldLookUpGroups(sourceLanguage: String, headword: String, likelyLanguage: String? = nil) -> Bool {
         if isEnglish(sourceLanguage) { return true }
-        return sourceLanguage == "auto" && isLatinWord(headword)
+        guard sourceLanguage == "auto" else { return false }
+        return isLatinWord(headword) || (likelyLanguage.map(isEnglish) == true && InputClassifier.isLatinScript(headword))
     }
 
     /// The language the headword is read in, or nil when it cannot be told. A confidently detected
@@ -87,15 +89,21 @@ enum HeadwordReadings {
     ///   used when there are no groups.
     /// - `hasVoice`: whether a voice exists for `language`; without one no buttons are offered.
     /// - `accents`: for English, the accents with a voice of that very accent (`labelledAccents`); a
-    ///   button labelled UK or US is offered only for those, so it never plays the other accent. When
-    ///   neither accent has its own voice but `hasVoice` says some English voice exists (en-AU, en-IE …),
-    ///   one unlabelled button reads the spelling with it; the transcriptions and tags stay printed.
+    ///   button labelled UK or US is offered only for those, so it never plays the other accent. When no
+    ///   shown accent has its own voice but `hasVoice` says some English voice exists (en-AU, en-IE, or
+    ///   only the accent not shown), one unlabelled button reads the spelling with it; the
+    ///   transcriptions and tags stay printed.
+    /// - `shown`: the accents word cards show; another accent's tag, transcription and button are left
+    ///   out. Accent-less transcriptions and the printed text stay, since their accent is unknown; a
+    ///   shown accent without a transcription keeps its tag and button when it has a voice, and is left
+    ///   out without one.
     static func rows(
         language: String,
         groups: [PronunciationGroup],
         printed: String,
         hasVoice: Bool,
-        accents: Set<EnglishAccent> = Set(EnglishAccent.allCases)
+        accents: Set<EnglishAccent> = Set(EnglishAccent.allCases),
+        shown: Set<EnglishAccent> = Set(EnglishAccent.allCases)
     ) -> [ReadingRow] {
         let printedText = printed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isEnglish(language) else {
@@ -104,34 +112,41 @@ enum HeadwordReadings {
             let item = ReadingItem(tag: nil, text: printedText.isEmpty ? nil : printedText, button: button)
             return [ReadingRow(group: 0, label: "", items: [item])]
         }
+        let order = accentOrder.filter(shown.contains)
+        let voiced = accents.intersection(shown)
+        let unlabelled = offersUnlabelledEnglishButton(hasVoice: hasVoice, accents: voiced)
         guard !groups.isEmpty else {
             var items: [ReadingItem] = []
             if !printedText.isEmpty { items.append(ReadingItem(tag: nil, text: printedText, button: nil)) }
             if hasVoice {
-                items += accentOrder.filter(accents.contains).map {
+                items += order.filter(voiced.contains).map {
                     ReadingItem(tag: $0, text: nil, button: ReadingButton(accent: $0))
                 }
             }
-            if offersUnlabelledEnglishButton(hasVoice: hasVoice, accents: accents) {
+            if unlabelled {
                 items.append(ReadingItem(tag: nil, text: nil, button: ReadingButton(accent: nil)))
             }
             return items.isEmpty ? [] : [ReadingRow(group: 0, label: "", items: items)]
         }
         var rows: [ReadingRow] = groups.enumerated().compactMap { index, group in
-            let items = items(for: group, hasVoice: hasVoice, accents: accents)
+            let items = items(for: group, hasVoice: hasVoice, accents: voiced, order: order)
             return items.isEmpty ? nil : ReadingRow(group: index, label: group.label, items: items)
         }
-        // The spelling sounds the same for every reading, so one button serves the whole headword.
-        if offersUnlabelledEnglishButton(hasVoice: hasVoice, accents: accents), let first = rows.first {
-            rows[0] = ReadingRow(
-                group: first.group, label: first.label,
-                items: first.items + [ReadingItem(tag: nil, text: nil, button: ReadingButton(accent: nil))]
-            )
+        // The spelling sounds the same for every reading, so one button serves the whole headword. It sits on
+        // the first reading's row, kept even when that reading prints nothing in the shown accents, because
+        // auto-play reads group 0 and must match a button the card draws.
+        if unlabelled {
+            let item = ReadingItem(tag: nil, text: nil, button: ReadingButton(accent: nil))
+            if let first = rows.first, first.group == 0 {
+                rows[0] = ReadingRow(group: 0, label: first.label, items: first.items + [item])
+            } else {
+                rows.insert(ReadingRow(group: 0, label: groups[0].label, items: [item]), at: 0)
+            }
         }
         return rows
     }
 
-    /// Some English voice exists, but neither a British nor an American one.
+    /// Some English voice exists, but none for an accent in `accents` (the shown accents with their own voice).
     static func offersUnlabelledEnglishButton(hasVoice: Bool, accents: Set<EnglishAccent>) -> Bool {
         hasVoice && accents.isEmpty
     }
@@ -141,12 +156,13 @@ enum HeadwordReadings {
     private static func items(
         for group: PronunciationGroup,
         hasVoice: Bool,
-        accents: Set<EnglishAccent>
+        accents: Set<EnglishAccent>,
+        order: [EnglishAccent]
     ) -> [ReadingItem] {
         var items: [ReadingItem] = []
         let plain = group.variants.filter { $0.accent == nil }.map(\.ipa)
         if !plain.isEmpty { items.append(ReadingItem(tag: nil, text: slashed(plain), button: nil)) }
-        for accent in accentOrder {
+        for accent in order {
             let ipa = group.variants.filter { $0.accent == accent }.map(\.ipa)
             let text = ipa.isEmpty ? nil : slashed(ipa)
             let button = hasVoice && accents.contains(accent) ? ReadingButton(accent: accent) : nil
@@ -173,14 +189,13 @@ enum HeadwordReadings {
 
     // MARK: Speech
 
-    /// The single place that decides which transcription, if any, goes into a reading request.
+    /// The transcription a word read inside a sentence carries.
     ///
     /// Each group's reading for the button's accent is its first transcription in that accent, else
     /// its first accent-less one, else the other accent's, converted to the button's notation. nil
     /// (read the spelling, so the voice's own lexicon decides) when every group gives the same reading,
-    /// which covers a single group, and when this group's reading cannot be converted reliably. The
-    /// spelling is the better choice whenever it is not ambiguous: it never depends on how well a
-    /// transcription survives normalisation.
+    /// which covers a single group, and when this group's reading cannot be converted reliably: in a
+    /// sentence the transcription only tells apart readings the spelling leaves open ("record").
     static func transcription(groups: [PronunciationGroup], group: Int, accent: EnglishAccent?) -> String? {
         guard let accent, groups.indices.contains(group) else { return nil }
         let readings = groups.map { reading(of: $0, accent: accent) }
@@ -203,8 +218,21 @@ enum HeadwordReadings {
         return nil
     }
 
-    /// What a reading button speaks: the headword, in the button's accent. The unlabelled English
-    /// button reads the spelling with whichever English voice selection returns.
+    /// The transcription a reading button speaks: the group's reading for the button's accent, as for
+    /// `transcription(groups:group:accent:)`, even when every group shares it, so the headword is
+    /// pronounced as the dictionary prints it ("Ibiza" /ɪˈbiːθə/, "Nehru" /ˈnɛːruː/) rather than as the
+    /// voice guesses from the spelling. nil when the group has none for that accent, or it cannot be
+    /// converted reliably.
+    static func buttonTranscription(groups: [PronunciationGroup], group: Int, accent: EnglishAccent?) -> String? {
+        guard let accent, groups.indices.contains(group) else { return nil }
+        return reading(of: groups[group], accent: accent)
+    }
+
+    /// What a reading button speaks: the headword, in the button's accent, from the dictionary's
+    /// transcription (`buttonTranscription`). The utterance still reads the spelling when the voice has
+    /// not passed its IPA calibration or the transcription has a sound the voice cannot render
+    /// (`SpeechUtteranceFactory`). The unlabelled English button reads the spelling with whichever
+    /// English voice selection returns.
     static func request(
         cardID: UUID,
         headword: String,
@@ -220,18 +248,18 @@ enum HeadwordReadings {
             accent: isEnglish(language) ? button.accent : nil,
             transcription: isEnglish(language) && button.accent == nil
                 ? nil
-                : transcription(groups: groups, group: group, accent: button.accent)
+                : buttonTranscription(groups: groups, group: group, accent: button.accent)
         )
     }
 
     // MARK: Auto-play
 
     /// Whether a card reads its headword aloud by itself: only when the user chose it, only for an
-    /// English word whose readings are known (possibly none), only once the card shows a headword (an
-    /// AI card still loading may turn into a plain translation) and the voice list has arrived, only
-    /// once per card, never after the user started or stopped speech on the card themselves, and
-    /// never for the demo and rendering aids. The caller records the card as
-    /// played only when the controller accepted the request.
+    /// English word whose readings are known (possibly none), only once the card shows the headword
+    /// and its buttons (on a dictionary miss, the selection, from the first frame) and the voice list
+    /// has arrived, only once per card, never after the user started or stopped speech on the card
+    /// themselves, and never for the demo and rendering aids. The caller records the card as played
+    /// only when the controller accepted the request.
     static func shouldAutoPlay(
         enabled: Bool,
         isAid: Bool,
@@ -251,6 +279,11 @@ enum HeadwordReadings {
         return lastAutoPlayedCardID != cardID
     }
 
+    /// Whether a sentence card starts reading its passage by itself: only when the user chose it,
+    /// never for the aids, once per card, never after the user acted on the card, and only for the
+    /// side shown as tappable words with exactly the request's text (`foreignSide` is the side the
+    /// request reads, the source under `PassageSpeechPolicy`): the source from the moment the card
+    /// shows it, a translation side only once finished.
     static func shouldAutoReadSentence(
         enabled: Bool,
         isAid: Bool,
@@ -272,23 +305,26 @@ enum HeadwordReadings {
         return translationFinished || (foreignSide == .source && translationUnderWay)
     }
 
-    /// The request auto-play makes: the configured accent's first reading.
+    /// The request auto-play makes: the reading accent's first reading. `accents` and `shown` are as for
+    /// `rows`.
     ///
     /// It is exactly the request of a button the card shows, so that button displays the speaking state
-    /// and stops it: the configured accent's button, else the other accent's when only that one has a
+    /// and stops it: the reading accent's button, else the other shown accent's when only that one has a
     /// voice, else the unlabelled English button.
     static func autoPlayRequest(
         cardID: UUID,
         headword: String,
         groups: [PronunciationGroup],
         accent: EnglishAccent,
-        accents: Set<EnglishAccent> = Set(EnglishAccent.allCases)
+        accents: Set<EnglishAccent> = Set(EnglishAccent.allCases),
+        shown: Set<EnglishAccent> = Set(EnglishAccent.allCases)
     ) -> CardSpeechRequest {
         request(cardID: cardID, headword: headword, language: "en", groups: groups, group: 0,
-                button: autoPlayButton(accent: accent, accents: accents))
+                button: autoPlayButton(accent: accent, accents: accents.intersection(shown)))
     }
 
-    /// The button whose request auto-play sends; `accents` as for `rows`.
+    /// The button whose request auto-play sends; `accents` are the shown accents with a voice of their
+    /// own, the accents `rows` offers labelled buttons for.
     static func autoPlayButton(accent: EnglishAccent, accents: Set<EnglishAccent>) -> ReadingButton {
         if accents.contains(accent) { return ReadingButton(accent: accent) }
         if let other = accentOrder.first(where: accents.contains) { return ReadingButton(accent: other) }

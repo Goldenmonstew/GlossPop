@@ -68,7 +68,8 @@ enum CardSpeechGate {
     }
 }
 
-/// What the footer speaker button of a translation card reads.
+/// What the footer speaker button of a translation card reads: the source text in its own language.
+/// It is on the card from the first frame, whatever language the translation is in.
 enum PassageSpeechPolicy {
     struct Choice: Equatable, Sendable {
         let side: PassageSide
@@ -76,23 +77,12 @@ enum PassageSpeechPolicy {
         let language: String
     }
 
-    /// The foreign side: the source when it is not in the user's first language, otherwise the
-    /// translation. nil when the side to read is unknown (an undetected source whose translation is
-    /// in the first language, a history card with no languages recorded). "Same language" is the
-    /// app's own rule, which keeps Chinese scripts apart: for a Simplified reader a Traditional source
-    /// is the foreign side.
-    static func choice(sourceLanguage: String, targetLanguage: String, firstLanguage: String) -> Choice? {
-        let source = language(sourceLanguage)
-        let target = language(targetLanguage)
-        guard let first = language(firstLanguage) else { return nil }
-        if let source {
-            if !TargetLanguage.sameLanguage(source, first) { return Choice(side: .source, language: sourceLanguage) }
-            guard target != nil else { return nil }
-            return Choice(side: .translation, language: targetLanguage)
-        }
-        // Undetected source: the translation target says which side the user reads natively.
-        guard let target, !TargetLanguage.sameLanguage(target, first) else { return nil }
-        return Choice(side: .translation, language: targetLanguage)
+    /// The source side, in the detected source language or, for an undetected source ("auto"), in
+    /// `likelyLanguage`; nil when neither names a language.
+    static func choice(sourceLanguage: String, likelyLanguage: String?) -> Choice? {
+        if isDetermined(sourceLanguage) { return Choice(side: .source, language: sourceLanguage) }
+        guard let likelyLanguage, isDetermined(likelyLanguage) else { return nil }
+        return Choice(side: .source, language: likelyLanguage)
     }
 
     /// The request for the footer button, or nil when the chosen side has nothing to read yet.
@@ -116,12 +106,11 @@ enum PassageSpeechPolicy {
         )
     }
 
-    /// The language with its likely script filled in ("zh" → Hans, "zh-TW" → Hant), nil for "auto"
-    /// and other undetermined values.
-    private static func language(_ code: String) -> Locale.Language? {
-        guard code != "auto", !code.isEmpty else { return nil }
-        let language = Locale.Language(identifier: code)
-        guard let value = language.languageCode?.identifier.lowercased(), value != "und" else { return nil }
-        return Locale.Language(identifier: language.maximalIdentifier)
+    /// Whether `code` names a language: not "auto", empty or undetermined.
+    private static func isDetermined(_ code: String) -> Bool {
+        guard code != "auto", !code.isEmpty,
+              let value = Locale.Language(identifier: code).languageCode?.identifier.lowercased()
+        else { return false }
+        return value != "und"
     }
 }

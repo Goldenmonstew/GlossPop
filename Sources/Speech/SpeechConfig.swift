@@ -16,6 +16,7 @@ struct SpeechPreferences: Equatable, Sendable {
 // private suite; the static properties are the app's view on `UserDefaults.standard`.
 enum SpeechConfig {
     static let accentKey = "speech.accent"
+    static let accentDisplayKey = "speech.accentDisplay"
     static let rateKey = "speech.rate"
     static let autoPlayWordKey = "speech.autoPlayWord"
     static let autoReadSentenceKey = "speech.autoReadSentence"
@@ -51,6 +52,30 @@ enum SpeechConfig {
         get { accent(defaults: .standard) }
         set { setAccent(newValue, defaults: .standard) }
     }
+
+    static func accentDisplay(defaults: UserDefaults = .standard) -> AccentDisplay {
+        defaults.string(forKey: accentDisplayKey).flatMap(AccentDisplay.init(rawValue:)) ?? .both
+    }
+
+    static func setAccentDisplay(_ display: AccentDisplay, defaults: UserDefaults = .standard) {
+        defaults.set(display.rawValue, forKey: accentDisplayKey)
+    }
+
+    static var accentDisplay: AccentDisplay {
+        get { accentDisplay(defaults: .standard) }
+        set { setAccentDisplay(newValue, defaults: .standard) }
+    }
+
+    /// The accent English is read in: the one accent word cards show, else the preferred accent
+    /// (`accent`), which applies only while both are shown.
+    static func readingAccent(
+        defaults: UserDefaults = .standard,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> EnglishAccent {
+        accentDisplay(defaults: defaults).single ?? accent(defaults: defaults, preferredLanguages: preferredLanguages)
+    }
+
+    static var readingAccent: EnglishAccent { readingAccent(defaults: .standard) }
 
     /// Regions whose English is usually closer to the British norm. Anything else, a bare `en` or an
     /// unknown region falls to American, which is also the answer when no English is preferred at all.
@@ -122,7 +147,7 @@ enum SpeechConfig {
         preferredLanguages: [String] = Locale.preferredLanguages
     ) -> SpeechPreferences {
         SpeechPreferences(
-            accent: accent(defaults: defaults, preferredLanguages: preferredLanguages),
+            accent: readingAccent(defaults: defaults, preferredLanguages: preferredLanguages),
             rate: rate(defaults: defaults)
         )
     }
