@@ -28,6 +28,8 @@ enum ResultCardEvent: Equatable, Sendable {
     case tapWord(cardID: UUID, side: PassageSide, run: Int)
     /// The footer link: open the card's Cambridge Dictionary page in the browser.
     case openDictionary(cardID: UUID)
+    /// Show a long source line in full, or its first lines again.
+    case toggleSource(cardID: UUID)
 }
 
 enum PanelResultActionOutcome: Equatable {
@@ -215,9 +217,9 @@ enum PanelResultActionPerformer {
                 )
             )
 
-        case .toggleSpeech, .tapWord, .openDictionary:
-            // Speech belongs to the speech controller and the link to `openDictionary`, not to the
-            // clipboard and vocabulary actions.
+        case .toggleSpeech, .tapWord, .openDictionary, .toggleSource:
+            // Speech belongs to the speech controller, the link to `openDictionary` and the source
+            // line to the card, not to the clipboard and vocabulary actions.
             return .ignored
         }
     }
@@ -275,7 +277,7 @@ struct PasteboardSnapshot {
 extension ResultCardEvent {
     var cardID: UUID {
         switch self {
-        case let .copy(cardID), let .setSaved(cardID, _), let .openDictionary(cardID):
+        case let .copy(cardID), let .setSaved(cardID, _), let .openDictionary(cardID), let .toggleSource(cardID):
             return cardID
         case let .toggleSpeech(request):
             return request.id.cardID

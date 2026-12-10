@@ -63,6 +63,8 @@ final class PanelModel {
     @ObservationIgnored var sentenceAutoReadFailed = false
     /// Which reading the last tapped word was spoken with ("record · verb · /rɪˈkɔːd/").
     var wordCaption: String?
+    /// Whether a long source line above the translation shows in full rather than its first lines.
+    var sourceExpanded = false
     @ObservationIgnored private var runsCache = SentenceRunsCache()
     private let maxTokenisedWords: Int
     /// Orders speech actions so a late word lookup cannot override a newer action.
@@ -284,6 +286,7 @@ final class PanelModel {
         resultActionError = nil
         pronunciationGroups = nil
         wordCaption = nil
+        sourceExpanded = false
         finishedTranslation = nil
         sentenceAutoReadFailed = false
     }
@@ -763,10 +766,11 @@ struct ResultCardContent: View {
             style: side.side == .source ? .source : .translation,
             speech: model.speech,
             passageText: model.startedPassageText,
-            caption: model.wordCaption
-        ) { run in
-            onResultEvent(.tapWord(cardID: context.cardID, side: side.side, run: run))
-        }
+            caption: model.wordCaption,
+            onTap: { run in onResultEvent(.tapWord(cardID: context.cardID, side: side.side, run: run)) },
+            collapse: side.side == .source ? .source(isExpanded: model.sourceExpanded) : nil,
+            onToggleCollapse: { onResultEvent(.toggleSource(cardID: context.cardID)) }
+        )
     }
 
     private var showsInlineLoader: Bool { ResultCardFooter.showsInlineLoader(model) }

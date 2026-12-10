@@ -1066,6 +1066,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             tapWord(cardID: cardID, side: side, run: run)
             return
         }
+        if case let .toggleSource(cardID) = event {
+            guard cardID == panel.model.context?.cardID else { return }
+            panel.model.sourceExpanded.toggle()
+            panel.refresh()
+            return
+        }
         guard speechSelfTest == nil else { return }
         if case let .openDictionary(cardID) = event {
             openDictionary(cardID: cardID)
@@ -1110,7 +1116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .setSaved:
                 message = String(localized: "Couldn't update the vocabulary library.")
                 kind = .vocabulary
-            case .toggleSpeech, .tapWord, .openDictionary:
+            case .toggleSpeech, .tapWord, .openDictionary, .toggleSource:
                 return
             }
             showResultActionError(message, error: error, kind: kind)
@@ -1959,11 +1965,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func publishModelTranslation(
-        _ text: String, translatingSubtitle: String, instantStage: SentenceInstantStage?
+        _ text: String, translatingSubtitle: String, instantStage: SentenceInstantStage?, isFinal: Bool = false
     ) {
         if let instantStage {
-            switch instantStage.state.receiveModelSnapshot(text) {
-            case .ignore:
+            switch instantStage.state.receiveModelSnapshot(text, isFinal: isFinal) {
+            case .ignore, .hold:
                 return
             case .firstText:
                 if instantStage.progress.engine == .localModel { instantStage.stop() }
@@ -1976,6 +1982,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.model.refined = text
         publishStreamingCopy(text)
         panel.refreshWhileStreaming()
+    }
+
+    /// Puts a finished model translation on the card if it was held back behind a longer instant one.
+    private func publishHeldModelTranslation(
+        _ text: String, translatingSubtitle: String, instantStage: SentenceInstantStage?
+    ) {
+        guard let instantStage, !instantStage.state.hasModelText else { return }
+        publishModelTranslation(text, translatingSubtitle: translatingSubtitle, instantStage: instantStage, isFinal: true)
     }
 
     private func handleSentenceModelFailure(_ subtitle: String, instantStage: SentenceInstantStage?) -> Bool {
@@ -2048,6 +2062,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        publishHeldModelTranslation(translation, translatingSubtitle: translatingSubtitle, instantStage: instantStage)
         panel.model.finishedTranslation = translation
         // Stage 2 — syntax analysis appended (translation stays on screen).
         panel.model.subtitle = String(localized: "\(src) → \(tgt) · \(engine.label) analysing…")
@@ -2113,6 +2128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 guard !Task.isCancelled, id == requestSeq else { return }
                 if !accumulated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    publishHeldModelTranslation(
+                        accumulated, translatingSubtitle: translatingSubtitle, instantStage: instantStage
+                    )
                     panel.model.refining = false
                     panel.model.finishedTranslation = accumulated
                     panel.model.subtitle = "\(src) → \(tgt) · \(refiner.label)\(refiner.provenance)"
@@ -2125,11 +2143,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 lastError = error
                 let partial = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !partial.isEmpty {
+                    let interrupted = String(localized: "Translation interrupted (\(refiner.label)\(refiner.provenance)) · \(TransportErrorDescription.message(for: error))")
+                    // A partial model text still held behind the instant translation is dropped; that stays.
+                    if handleSentenceModelFailure(interrupted, instantStage: instantStage) { return }
                     // Content streamed then interrupted → keep it; mark interrupted (don't retry/flicker).
                     failSentenceAutoRead(stopsReading: false)
                     panel.model.refining = false
                     panel.model.finishedTranslation = accumulated
-                    panel.model.subtitle = String(localized: "Translation interrupted (\(refiner.label)\(refiner.provenance)) · \(TransportErrorDescription.message(for: error))")
+                    panel.model.subtitle = interrupted
                     panel.model.essentialSubtitle = true
                     appendTruncationNote(source: source)
                     publishPlainResultActions(accumulated, allowsVocabulary: false)

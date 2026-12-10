@@ -14,10 +14,10 @@ final class CardRenderAidTests: XCTestCase {
             if kept == nil { try? FileManager.default.removeItem(atPath: directory) }
         }
         let files = await CardRenderAid.renderAll(into: directory)
-        // In light and dark: 17 word fixtures, 8 sentence fixtures and 2 footers; the four word fixtures
+        // In light and dark: 17 word fixtures, 9 sentence fixtures and 2 footers; the four word fixtures
         // without a system entry, two sentence fixtures and the footers also at the compact setting.
         let words = 13 * 2 + 4 * 2 * 2
-        let sentences = 6 * 2 + 2 * 2 * 2
+        let sentences = 7 * 2 + 2 * 2 * 2
         let footers = 2 * 2 * 2
         let systemTranslation = ["sentence-system-translation-light.png", "sentence-system-translation-dark.png"]
         let localTranslation = ["sentence-local-translation-light.png", "sentence-local-translation-dark.png"]
@@ -61,5 +61,11 @@ final class CardRenderAidTests: XCTestCase {
             // The card is drawn at its 360 pt width, at scale 2.
             XCTAssertEqual(image.pixelsWide, 720, file.lastPathComponent)
         }
+        func height(_ name: String) throws -> Int {
+            let file = try XCTUnwrap(files.first { $0.lastPathComponent == name }, name)
+            return try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file))).pixelsHigh
+        }
+        // The long source shows its first lines until expanded.
+        XCTAssertLessThan(try height("sentence-long-light.png"), try height("sentence-long-expanded-light.png"))
     }
 }

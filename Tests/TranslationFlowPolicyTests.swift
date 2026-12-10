@@ -479,18 +479,50 @@ final class SentenceTranslationPolicyTests: XCTestCase {
         XCTAssertEqual(SentenceTranslationPolicy.matchingResult(result, matchingModelTarget: modelTarget), result)
     }
 
-    func testExpectedBehaviourSystemTextYieldsToTheFirstStreamedText() async {
+    func testExpectedBehaviourSystemTextStaysUntilTheStreamedTextIsAsLong() async {
         var state = SentenceTranslationPolicy.State(expectsModel: true)
         let result = await Self.systemResult(.translated(translation))
         state.receiveInstantResult(result)
         XCTAssertEqual(state.presentation, .preview(translation))
         XCTAssertEqual(state.receiveModelSnapshot(" \n"), .ignore)
         XCTAssertEqual(state.presentation, .preview(translation))
-        XCTAssertEqual(state.receiveModelSnapshot("Le train"), .firstText)
+        // "Le train arrive bientôt." is on the card: shorter model text must not replace it.
+        XCTAssertEqual(state.receiveModelSnapshot("Le train"), .hold)
+        XCTAssertEqual(state.receiveModelSnapshot("Le train arrive bientôt "), .hold)
+        XCTAssertFalse(state.hasModelText)
+        XCTAssertEqual(state.presentation, .preview(translation))
+        XCTAssertEqual(state.receiveModelSnapshot("Le train va bientôt arriver"), .firstText)
         XCTAssertEqual(state.presentation, .unchanged)
-        XCTAssertEqual(state.receiveModelSnapshot("Le train va arriver."), .subsequentText)
+        XCTAssertEqual(state.receiveModelSnapshot("Le"), .subsequentText)
         XCTAssertFalse(state.modelFailed(failure))
         XCTAssertEqual(state.presentation, .unchanged)
+    }
+
+    func testExpectedBehaviourFinalStreamedTextReplacesALongerSystemText() async {
+        var state = SentenceTranslationPolicy.State(expectsModel: true)
+        state.receiveInstantResult(await Self.systemResult(.translated(translation)))
+        XCTAssertEqual(state.receiveModelSnapshot("Le train arrive."), .hold)
+        XCTAssertEqual(state.receiveModelSnapshot("Le train arrive.", isFinal: true), .firstText)
+        XCTAssertTrue(state.hasModelText)
+        XCTAssertEqual(state.presentation, .unchanged)
+    }
+
+    func testExpectedBehaviourHeldStreamedTextFailingKeepsTheSystemText() async {
+        var state = SentenceTranslationPolicy.State(expectsModel: true)
+        state.receiveInstantResult(await Self.systemResult(.translated(translation)))
+        XCTAssertEqual(state.receiveModelSnapshot("Le train"), .hold)
+        XCTAssertTrue(state.modelFailed(failure))
+        XCTAssertEqual(state.presentation, .finished(translation, modelFailure: failure))
+        XCTAssertEqual(state.receiveModelSnapshot("Le train arrive bientôt, enfin.", isFinal: true), .ignore)
+    }
+
+    func testExpectedBehaviourStreamedTextShowsAtOnceWhenTheInstantTextWasCleared() {
+        var state = SentenceTranslationPolicy.State(expectsModel: true)
+        let partial = InstantSentenceTranslation(text: "Le train arrive", sourceCode: "auto", targetCode: "fr")
+        XCTAssertTrue(state.receiveInstantSnapshot(partial))
+        state.receiveInstantResult(.unavailable(.localRequestFailed, sourceCode: nil, targetCode: "fr"))
+        XCTAssertEqual(state.presentation, .waitingForModel)
+        XCTAssertEqual(state.receiveModelSnapshot("Le"), .firstText)
     }
 
     func testExpectedBehaviourLateSystemTextLeavesStreamedTextInPlace() async {
@@ -504,7 +536,7 @@ final class SentenceTranslationPolicyTests: XCTestCase {
         XCTAssertEqual(state.presentation, .unchanged)
     }
 
-    func testExpectedBehaviourLocalSnapshotsGrowUntilTheFirstCloudText() {
+    func testExpectedBehaviourLocalSnapshotsGrowUntilTheCloudTextIsAsLong() {
         var state = SentenceTranslationPolicy.State(expectsModel: true)
         let first = InstantSentenceTranslation(text: "Le train", sourceCode: "auto", targetCode: "fr")
         let next = InstantSentenceTranslation(text: "Le train arrive", sourceCode: "auto", targetCode: "fr")
@@ -515,7 +547,13 @@ final class SentenceTranslationPolicyTests: XCTestCase {
         XCTAssertEqual(state.presentation, .streaming(next, modelPending: true))
         XCTAssertEqual(state.receiveModelSnapshot(" \n"), .ignore)
         XCTAssertEqual(state.presentation, .streaming(next, modelPending: true))
-        XCTAssertEqual(state.receiveModelSnapshot("Le"), .firstText)
+        // Held behind the longer local text, which keeps streaming.
+        XCTAssertEqual(state.receiveModelSnapshot("Le"), .hold)
+        XCTAssertEqual(state.presentation, .streaming(next, modelPending: true))
+        let longer = InstantSentenceTranslation(text: "Le train arrive bien", sourceCode: "auto", targetCode: "fr")
+        XCTAssertTrue(state.receiveInstantSnapshot(longer))
+        XCTAssertEqual(state.receiveModelSnapshot("Le train arrive"), .hold)
+        XCTAssertEqual(state.receiveModelSnapshot("Le train arrive tôt."), .firstText)
         XCTAssertFalse(state.receiveInstantSnapshot(translation))
         state.receiveInstantResult(.translated(translation))
         XCTAssertEqual(state.presentation, .unchanged)

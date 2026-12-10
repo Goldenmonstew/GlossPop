@@ -53,7 +53,7 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 ## Pronunciation (v1.3)
 
 - **Word cards** show the British and American transcriptions with a speaker button for each, or only the accent you choose. Words that change pronunciation with their part of speech (*record*, *present*, *content*…) list every reading separately. Transcriptions come from the macOS system dictionary, and the speaker buttons pronounce the headword from them, so loanwords and names such as *Ibiza* or *Nehru* follow the dictionary rather than a guess from the spelling. Dish names, brands and personal names met in English text (*paella*, *Merriam*, *biryani*) are read and translated as English.
-- **Sentence cards** read the original text aloud from the footer speaker as soon as the card appears, without waiting for the translation, and highlight each word as it is spoken. Tap any word of the original to hear it on its own (for text of up to 240 words). English words with more than one reading are pronounced according to their role in the sentence wherever the context settles it.
+- **Sentence cards** read the original text aloud from the footer speaker as soon as the card appears, without waiting for the translation, and highlight each word as it is spoken. Tap any word of the original to hear it on its own (for text of up to 240 words). English words with more than one reading are pronounced according to their role in the sentence wherever the context settles it. An original longer than three lines shows its first two above the translation; the chevron at its end shows the rest.
 - Settings ▸ *Pronunciation* chooses which accents word cards show (British, American or both) and the speaking speed, and can read words or sentences aloud automatically. With one accent shown, all English is read in it; with both, *English accent* chooses the one used for reading aloud.
 - Speech uses the voices already installed on your Mac, so it works offline and for any language that has a system voice. Better-sounding voices can be downloaded in System Settings.
 
@@ -61,7 +61,7 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 
 Settings ▸ *Translation model* ▸ **Sentence translation** decides who translates a sentence:
 
-- **Instant first** (default) — an on-device translation appears at once, then your model's translation replaces it and adds the analysis.
+- **Instant first** (default) — an on-device translation appears at once, then your model's translation replaces it once it has caught up, and adds the analysis.
 - **Model only** — sentences go straight to your model, as before.
 - **Offline only** — sentences are translated on your Mac and never sent anywhere.
 

@@ -288,6 +288,8 @@ enum SentenceTranslationPolicy {
 
     enum ModelSnapshotDisposition: Equatable {
         case ignore
+        /// The model's text is still shorter than the instant translation on the card, which stays.
+        case hold
         case firstText
         case subsequentText
     }
@@ -326,13 +328,26 @@ enum SentenceTranslationPolicy {
             return true
         }
 
-        mutating func receiveModelSnapshot(_ text: String) -> ModelSnapshotDisposition {
+        /// The model's cumulative text replaces an instant translation on the card only once it is at
+        /// least as long, or once it is final, so the card never drops a finished translation for the
+        /// model's first few words.
+        mutating func receiveModelSnapshot(_ text: String, isFinal: Bool = false) -> ModelSnapshotDisposition {
             if hasModelText { return .subsequentText }
-            guard case .waiting = model, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .ignore
-            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard case .waiting = model, !trimmed.isEmpty else { return .ignore }
+            if !isFinal, trimmed.count < shownInstantText.count { return .hold }
             model = .hasText
             return .firstText
+        }
+
+        /// The instant translation the card shows while the model is pending, or "" when it shows none.
+        private var shownInstantText: String {
+            switch presentation {
+            case .streaming(let translation, _), .preview(let translation):
+                return translation.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            default:
+                return ""
+            }
         }
 
         mutating func modelUnavailable() {

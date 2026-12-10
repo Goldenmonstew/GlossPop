@@ -258,9 +258,12 @@ enum CardRenderAid {
         }
 
         @MainActor func finishedCard() -> PanelModel {
-            sentenceModel(speech: speech, source: text, sourceLanguage: "en", targetLanguage: "zh-Hans",
-                          translation: "请把会议录下来，这样我们以后可以播放这段录音。",
-                          maxTokenisedWords: wordCount)
+            let model = sentenceModel(speech: speech, source: text, sourceLanguage: "en", targetLanguage: "zh-Hans",
+                                      translation: "请把会议录下来，这样我们以后可以播放这段录音。",
+                                      maxTokenisedWords: wordCount)
+            // Measure every word laid out, not the collapsed first lines.
+            model.sourceExpanded = true
+            return model
         }
         let snapshot = [60, 480].contains(wordCount) ? directory.appendingPathComponent("card-\(wordCount).png") : nil
         let firstRender = try measureFirstRender(
@@ -779,14 +782,19 @@ enum CardRenderAid {
             translation: analysis.refinedTranslation, analysis: analysis
         )
 
-        let long = sentenceModel(
-            speech: speech,
-            source: "When the committee finally reconvened after a long and rather contentious break, "
-                + "the chair asked everyone to set aside their disagreements (at least for the afternoon) "
-                + "and to consider the Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogochuchaf report on its merits.",
-            sourceLanguage: "en", targetLanguage: "zh-Hans",
-            translation: "委员会在一段漫长而颇具争议的休会后终于复会，主席请大家暂时放下分歧，就报告本身进行审议。"
-        )
+        func longModel() -> PanelModel {
+            sentenceModel(
+                speech: speech,
+                source: "When the committee finally reconvened after a long and rather contentious break, "
+                    + "the chair asked everyone to set aside their disagreements (at least for the afternoon) "
+                    + "and to consider the Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogochuchaf report on its merits.",
+                sourceLanguage: "en", targetLanguage: "zh-Hans",
+                translation: "委员会在一段漫长而颇具争议的休会后终于复会，主席请大家暂时放下分歧，就报告本身进行审议。"
+            )
+        }
+        let long = longModel()
+        let longExpanded = longModel()
+        longExpanded.sourceExpanded = true
         let lineBreak = sentenceModel(
             speech: speech, source: "The first line ends here.\nThe second line follows it.",
             sourceLanguage: "en", targetLanguage: "zh-Hans", translation: "第一行到此结束。\n第二行紧随其后。"
@@ -819,6 +827,7 @@ enum CardRenderAid {
             Fixture(name: "sentence-en-source-translating", model: translating),
             Fixture(name: "sentence-zh-source", model: chinese, compactDiffers: true),
             Fixture(name: "sentence-long", model: long),
+            Fixture(name: "sentence-long-expanded", model: longExpanded),
             Fixture(name: "sentence-line-break", model: lineBreak),
             Fixture(name: "sentence-over-bound", model: overBound),
         ]
