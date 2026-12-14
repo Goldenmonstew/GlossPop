@@ -4466,6 +4466,58 @@
         }
       }
     },
+    "Only used when you click “Explain with AI” on a word the system dictionary doesn't have.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird nur verwendet, wenn du bei einem Wort, das nicht im Systemlexikon steht, auf „Mit KI erklären“ klickst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo se usa cuando haces clic en “Explicar con IA” en una palabra que no está en el diccionario del sistema."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilisé uniquement lorsque vous cliquez sur « Expliquer avec l'IA » pour un mot qui ne figure pas dans le dictionnaire système."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システム辞書にない単語で「AIで説明」をクリックしたときにのみ使用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 사전에 없는 단어에서 “AI로 설명”을 클릭할 때만 사용됩니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используется только тогда, когда вы нажимаете «Объяснить с помощью ИИ» для слова, которого нет в системном словаре."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅当系统词典中没有某个单词，且你点按「用 AI 解释一次」时使用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅當系統辭典中沒有某個單字，且你點按「用 AI 解釋」時使用。"
+          }
+        }
+      }
+    },
     "Open Accessibility Settings": {
       "localizations": {
         "de": {
@@ -5350,54 +5402,106 @@
         }
       }
     },
-    "Sentences → translation + syntax analysis": {
+    "Sentences": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sätze → Übersetzung + Syntaxanalyse"
+            "value": "Sätze"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Frases → traducción + análisis sintáctico"
+            "value": "Frases"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Phrases → traduction + analyse syntaxique"
+            "value": "Phrases"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "文 → 翻訳 + 構文解析"
+            "value": "文"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "문장 → 번역 + 구문 분석"
+            "value": "문장"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Предложения → перевод + синтаксический анализ"
+            "value": "Предложения"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "句子 → 翻译 + 句法分析"
+            "value": "句子"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "句子 → 翻譯 + 語法分析"
+            "value": "句子"
+          }
+        }
+      }
+    },
+    "Sentences are translated offline. This model is used for the AI dictionary.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sätze werden offline übersetzt. Dieses Modell wird für das KI-Lexikon verwendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las frases se traducen sin conexión. Este modelo se usa para el diccionario de IA."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les phrases sont traduites hors ligne. Ce modèle est utilisé pour le dictionnaire IA."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文はオフラインで翻訳されます。このモデルはAI辞書に使用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문장은 오프라인으로 번역됩니다. 이 모델은 AI 사전에 사용됩니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предложения переводятся офлайн. Эта модель используется для ИИ-словаря."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "句子使用离线翻译。此模型用于 AI 词典。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "句子使用離線翻譯。此模型用於 AI 辭典。"
           }
         }
       }
@@ -5554,6 +5658,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "僅儲存在你本機的鑰匙圈中"
+          }
+        }
+      }
+    },
+    "Syntax analysis": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Syntaxanalyse"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Análisis sintáctico"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Analyse syntaxique"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "構文解析"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "구문 분석"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синтаксический анализ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "句法分析"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "語法分析"
           }
         }
       }
@@ -6757,6 +6913,110 @@
     },
     "Update Available: %@…": {"localizations":{"de":{"stringUnit":{"state":"translated","value":"Update verfügbar: %@…"}},"es":{"stringUnit":{"state":"translated","value":"Actualización disponible: %@…"}},"fr":{"stringUnit":{"state":"translated","value":"Mise à jour disponible : %@…"}},"ja":{"stringUnit":{"state":"translated","value":"アップデートが利用可能: %@…"}},"ko":{"stringUnit":{"state":"translated","value":"업데이트 사용 가능: %@…"}},"ru":{"stringUnit":{"state":"translated","value":"Доступно обновление: %@…"}},"zh-Hans":{"stringUnit":{"state":"translated","value":"有可用更新：%@…"}},"zh-Hant":{"stringUnit":{"state":"translated","value":"有可用更新：%@…"}}}},
     "US": {"localizations":{"de":{"stringUnit":{"state":"translated","value":"amerik."}},"es":{"stringUnit":{"state":"translated","value":"EE. UU."}},"fr":{"stringUnit":{"state":"translated","value":"US"}},"ja":{"stringUnit":{"state":"translated","value":"米"}},"ko":{"stringUnit":{"state":"translated","value":"미"}},"ru":{"stringUnit":{"state":"translated","value":"амер."}},"zh-Hans":{"stringUnit":{"state":"translated","value":"美"}},"zh-Hant":{"stringUnit":{"state":"translated","value":"美"}}}},
+    "Used to translate sentences and for the AI dictionary.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird zum Übersetzen von Sätzen und für das KI-Lexikon verwendet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se usa para traducir frases y para el diccionario de IA."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilisé pour traduire les phrases et pour le dictionnaire IA."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文の翻訳とAI辞書に使用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문장 번역과 AI 사전에 사용됩니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используется для перевода предложений и ИИ-словаря."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于翻译句子和 AI 词典。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用於翻譯句子和 AI 辭典。"
+          }
+        }
+      }
+    },
+    "Used to translate sentences, and for words when you click “Explain with AI”.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird zum Übersetzen von Sätzen verwendet sowie für Wörter, wenn du auf „Mit KI erklären“ klickst."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se usa para traducir frases y para palabras cuando haces clic en “Explicar con IA”."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilisé pour traduire les phrases, ainsi que pour les mots lorsque vous cliquez sur « Expliquer avec l'IA »."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文の翻訳のほか、「AIで説明」をクリックしたときの単語にも使用されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문장 번역에 사용되며, 단어에서 “AI로 설명”을 클릭할 때도 사용됩니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используется для перевода предложений, а также для слов, когда вы нажимаете «Объяснить с помощью ИИ»."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于翻译句子，以及在点按「用 AI 解释一次」时解释单词。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用於翻譯句子，以及在點按「用 AI 解釋」時解釋單字。"
+          }
+        }
+      }
+    },
     "User": {
       "localizations": {
         "de": {

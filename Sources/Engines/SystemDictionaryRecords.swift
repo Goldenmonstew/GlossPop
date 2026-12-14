@@ -10,11 +10,23 @@ extension SystemDictionary {
     /// (lead 1 /liːd/ and lead 2 /lɛd/). Falls back to that entry's own groups when the records
     /// are unavailable. Safe to call off the main actor.
     static func pronunciationGroups(for term: String) -> [PronunciationGroup] {
+        pronunciationGroups(for: term, skippingRedirects: false)
+    }
+
+    /// Pronunciation groups for a word card's headword: empty when the public lookup redirected
+    /// `term` to another entry ("ordering" → "order"), so the card's speakers read the selection
+    /// itself instead of the redirected entry's IPA. Safe to call off the main actor.
+    static func headwordPronunciationGroups(for term: String) -> [PronunciationGroup] {
+        pronunciationGroups(for: term, skippingRedirects: true)
+    }
+
+    private static func pronunciationGroups(for term: String, skippingRedirects: Bool) -> [PronunciationGroup] {
         let t = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return [] }
         let range = CFRangeMake(0, t.utf16.count)
         guard let raw = DCSCopyTextDefinition(nil, t as CFString, range)?.takeRetainedValue() as String?,
               let entry = parse(raw: raw, term: t) else { return [] }
+        if skippingRedirects, isRedirect(headword: entry.headword, from: t) { return [] }
         // Pipe-less layouts are pinyin entries; they carry no IPA and have no homograph records worth reading.
         guard raw.contains(" | "),
               let texts = DictionaryRecords.shared?.homographTexts(of: entry.headword, publicText: raw),

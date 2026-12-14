@@ -104,11 +104,24 @@ final class PanelModel {
     @ObservationIgnored var accentDisplay: () -> AccentDisplay
     var isWordCard: Bool { systemEntry != nil || quickTranslation != nil || aiState != .none }
 
+    /// Whether the system dictionary answered the selection with another entry's headword
+    /// (e.g. "ordering" → "order").
+    var systemEntryIsRedirect: Bool {
+        guard let systemEntry, let context else { return false }
+        let source = context.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SystemDictionary.isRedirect(headword: systemEntry.headword, from: source)
+    }
+
     /// The word card's headword, pinned above the scroll view when space allows.
-    /// Uses the system entry's headword if present, else the AI entry's once shown,
+    /// Uses the trimmed selection when the system entry redirected to another headword,
+    /// else the system entry's headword if present, else the AI entry's once shown,
     /// else the trimmed selection while a quick translation or AI section is shown.
     var pinnedHeadword: WordCardHeadword? {
         if let systemEntry {
+            if systemEntryIsRedirect,
+               let source = context?.source.trimmingCharacters(in: .whitespacesAndNewlines) {
+                return WordCardHeadword(text: source, pronunciation: "")
+            }
             return WordCardHeadword(text: systemEntry.headword, pronunciation: systemEntry.pronunciation)
         }
         if aiState == .done, let aiEntry {
@@ -193,11 +206,11 @@ final class PanelModel {
         }
     }
 
-    /// Whether the AI section shows a separate headword beneath the system headword.
-    /// True only when the AI result is shown and its headword is a different word.
+    /// Whether the AI section shows a separate headword beneath the pinned headword.
+    /// True only when a system entry is present, the AI result is shown, and its headword is a different word.
     var showsAIHeadword: Bool {
-        guard let systemEntry, aiState == .done, let aiEntry else { return false }
-        return SystemDictionary.phraseNorm(systemEntry.headword) != SystemDictionary.phraseNorm(aiEntry.headword)
+        guard systemEntry != nil, let pinned = pinnedHeadword, aiState == .done, let aiEntry else { return false }
+        return SystemDictionary.phraseNorm(pinned.text) != SystemDictionary.phraseNorm(aiEntry.headword)
     }
 
     /// Passage spans of this card, computed ahead of the passage button.
@@ -993,7 +1006,8 @@ struct WordPhraseCard: View {
         let hasTopSection = model.systemEntry != nil || model.quickTranslation != nil
         VStack(alignment: .leading, spacing: 8) {
             if let sys = model.systemEntry {
-                SystemDictionaryCard(entry: sys, showsHeadword: false)
+                let isRedirect = model.systemEntryIsRedirect
+                SystemDictionaryCard(entry: sys, showsHeadword: isRedirect, headwordPrefix: isRedirect ? "→ " : "")
             } else if let quick = model.quickTranslation {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(quick.text)
@@ -1048,10 +1062,14 @@ struct WordPhraseCard: View {
 struct SystemDictionaryCard: View {
     let entry: SystemDictionary.Entry
     var showsHeadword = true
+    var headwordPrefix = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if showsHeadword {
-                HeadwordHeader(headword: entry.headword, pronunciation: entry.pronunciation)
+                HeadwordHeader(
+                    headword: entry.headword.isEmpty ? "" : headwordPrefix + entry.headword,
+                    pronunciation: entry.pronunciation
+                )
             }
             if !entry.body.isEmpty {
                 Text(Self.styled(entry.body)).font(.callout).fixedSize(horizontal: false, vertical: true)

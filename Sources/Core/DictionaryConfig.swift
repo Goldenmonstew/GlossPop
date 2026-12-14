@@ -19,6 +19,17 @@ enum DictionaryMode: String, CaseIterable, Sendable {
     var usesSystem: Bool { self != .aiOnly }
     var autoAI: Bool { self == .offlineThenAI || self == .offlinePlusAI || self == .aiOnly }
     var alwaysAI: Bool { self == .offlinePlusAI || self == .aiOnly } // run AI even when the system has a hit
+
+    /// Whether the AI dictionary runs alongside a system dictionary hit. In `.offlineThenAI`, a
+    /// redirect means the selected form itself is missing from the system dictionary, so AI runs
+    /// when a model is configured.
+    func runsAIDictionary(onSystemHitRedirected redirected: Bool, hasAIDictionaryEngine: Bool) -> Bool {
+        switch self {
+        case .offlinePlusAI: true
+        case .offlineThenAI: redirected && hasAIDictionaryEngine
+        case .offline, .aiOnly: false
+        }
+    }
 }
 
 enum DictionaryConfig {

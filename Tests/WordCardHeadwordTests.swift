@@ -276,7 +276,71 @@ final class WordCardHeadwordTests: XCTestCase {
         XCTAssertEqual(spoken(source: "Cervantes", headword: "Cervantes, Miguel de"), "Cervantes")
         XCTAssertEqual(spoken(source: "crêpe", headword: "crêpe, crepe"), "crêpe, crepe")
         XCTAssertEqual(spoken(source: "naïve", headword: "naive, naïve"), "naive, naïve")
-        XCTAssertEqual(spoken(source: "Gandhi", headword: "Nehru, Jawaharlal"), "Nehru, Jawaharlal")
+        XCTAssertEqual(spoken(source: "Jawaharlal", headword: "Nehru, Jawaharlal"), "Nehru, Jawaharlal")
+        XCTAssertEqual(spoken(source: "Gandhi", headword: "Nehru, Jawaharlal"), "Gandhi")
+    }
+
+    func testExpectedBehaviourRedirectCardPinsAndSpeaksTheSelection() async throws {
+        let model = CardSpeechTestSupport.model()
+        let speech = CardSpeechTestSupport.controller()
+        await speech.loadVoices().value
+        model.speech = speech
+        model.beginCard(context: PanelRequestContext(
+            cardID: UUID(), source: " ordering ", kind: .word, sourceLanguage: "en", targetLanguage: "zh-Hans"
+        ))
+        model.systemEntry = .init(
+            headword: "order", pronunciation: "BrE ˈɔːdə, AmE ˈɔrdər", body: "A. noun", hasCJK: false
+        )
+        model.pronunciationGroups = []
+
+        XCTAssertTrue(model.systemEntryIsRedirect)
+        let expected = WordCardHeadword(text: "ordering", pronunciation: "")
+        XCTAssertEqual(model.pinnedHeadword, expected)
+        XCTAssertEqual(model.spokenHeadword, "ordering")
+        XCTAssertEqual(model.dictionaryTerm, "ordering")
+
+        let headword = try XCTUnwrap(model.pinnedHeadword)
+        let header = PinnedWordCardHeadword(model: model, headword: headword, onResultEvent: { _ in })
+        let readings = try XCTUnwrap(header.readings)
+        XCTAssertEqual(readings.headword, "ordering")
+        XCTAssertEqual(readings.rows.flatMap(\.items), [
+            ReadingItem(tag: .british, text: nil, button: ReadingButton(accent: .british)),
+        ])
+
+        model.aiState = .loading
+        XCTAssertEqual(model.pinnedHeadword, expected)
+        XCTAssertFalse(model.showsAIHeadword)
+
+        model.aiEntry = .init(headword: "ordering", pronunciation: "/ˈɔːdərɪŋ/")
+        model.aiState = .done
+        XCTAssertEqual(model.pinnedHeadword, expected)
+        XCTAssertFalse(model.showsAIHeadword)
+
+        model.aiEntry = .init(headword: "order", pronunciation: "/ˈɔːdə/")
+        XCTAssertTrue(model.showsAIHeadword)
+    }
+
+    func testExpectedBehaviourNonRedirectHeadwordVariantsKeepSystemHeadwordPinned() {
+        let cases: [(source: String, headword: String, pronunciation: String)] = [
+            ("Nehru", "Nehru, Jawaharlal", "ˈnɛːruː"),
+            ("crepe", "crêpe, crepe", "BrE kreɪp, AmE kreɪp"),
+            ("Numerical", "numerical", "BrE njuːˈmɛrɪkl"),
+        ]
+        for (source, headword, pronunciation) in cases {
+            let model = CardSpeechTestSupport.model()
+            model.beginCard(context: PanelRequestContext(
+                cardID: UUID(), source: source, kind: .word, sourceLanguage: "en", targetLanguage: "zh-Hans"
+            ))
+            model.systemEntry = .init(
+                headword: headword, pronunciation: pronunciation, body: "noun", hasCJK: false
+            )
+            XCTAssertFalse(model.systemEntryIsRedirect, "\(source) → \(headword)")
+            XCTAssertEqual(
+                model.pinnedHeadword,
+                WordCardHeadword(text: headword, pronunciation: pronunciation),
+                "\(source) → \(headword)"
+            )
+        }
     }
 
     func testExpectedBehaviourADictionaryMissCanBeReadAloudFromTheFirstFrame() async throws {

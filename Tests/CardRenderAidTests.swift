@@ -14,9 +14,9 @@ final class CardRenderAidTests: XCTestCase {
             if kept == nil { try? FileManager.default.removeItem(atPath: directory) }
         }
         let files = await CardRenderAid.renderAll(into: directory)
-        // In light and dark: 17 word fixtures, 9 sentence fixtures and 2 footers; the four word fixtures
+        // In light and dark: 19 word fixtures, 9 sentence fixtures and 2 footers; the four word fixtures
         // without a system entry, two sentence fixtures and the footers also at the compact setting.
-        let words = 13 * 2 + 4 * 2 * 2
+        let words = 15 * 2 + 4 * 2 * 2
         let sentences = 7 * 2 + 2 * 2 * 2
         let footers = 2 * 2 * 2
         let systemTranslation = ["sentence-system-translation-light.png", "sentence-system-translation-dark.png"]
@@ -25,6 +25,14 @@ final class CardRenderAidTests: XCTestCase {
         XCTAssertEqual(
             files.map(\.lastPathComponent).filter { $0.hasPrefix("word-system-and-ai-") },
             ["word-system-and-ai-light.png", "word-system-and-ai-dark.png"]
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("word-redirect-") && !$0.hasPrefix("word-redirect-ai-") },
+            ["word-redirect-light.png", "word-redirect-dark.png"]
+        )
+        XCTAssertEqual(
+            files.map(\.lastPathComponent).filter { $0.hasPrefix("word-redirect-ai-") },
+            ["word-redirect-ai-light.png", "word-redirect-ai-dark.png"]
         )
         XCTAssertEqual(
             files.map(\.lastPathComponent).filter { $0.hasPrefix("word-record-american-only-") },

@@ -215,8 +215,41 @@ enum SentenceTranslationMode: String, CaseIterable, Sendable {
     case modelOnly
     case offlineOnly
 
-    var allowsSentenceAnalysis: Bool { self != .offlineOnly }
+    var usesModelTranslation: Bool { self != .offlineOnly }
+    var allowsSentenceAnalysis: Bool { usesModelTranslation }
     var showsInstantEngineSettings: Bool { self != .modelOnly }
+}
+
+enum TranslationModelUsage: Equatable, Sendable {
+    case sentencesAndDictionary
+    case sentencesAndExplainButton
+    case dictionaryOnly
+    case explainButtonOnly
+
+    static func of(
+        sentenceMode: SentenceTranslationMode,
+        dictionaryMode: DictionaryMode
+    ) -> Self {
+        switch (sentenceMode.usesModelTranslation, dictionaryMode.autoAI) {
+        case (true, true): return .sentencesAndDictionary
+        case (true, false): return .sentencesAndExplainButton
+        case (false, true): return .dictionaryOnly
+        case (false, false): return .explainButtonOnly
+        }
+    }
+
+    var caption: String {
+        switch self {
+        case .sentencesAndDictionary:
+            return String(localized: "Used to translate sentences and for the AI dictionary.")
+        case .sentencesAndExplainButton:
+            return String(localized: "Used to translate sentences, and for words when you click “Explain with AI”.")
+        case .dictionaryOnly:
+            return String(localized: "Sentences are translated offline. This model is used for the AI dictionary.")
+        case .explainButtonOnly:
+            return String(localized: "Only used when you click “Explain with AI” on a word the system dictionary doesn't have.")
+        }
+    }
 }
 
 enum SentenceTranslationConfig {

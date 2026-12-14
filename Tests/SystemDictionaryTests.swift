@@ -459,4 +459,69 @@ final class SystemDictionaryTests: XCTestCase {
         XCTAssertEqual(body.contains("\n2. "), true)
         XCTAssertEqual(body.contains("\n   · a related sub-sense"), true)
     }
+
+    // MARK: - Redirect detection
+
+    func testIsRedirectTruthTable() {
+        let redirects: [(selected: String, headword: String)] = [
+            ("ordering", "order"),
+            ("orders", "order"),
+            ("studying", "study"),
+            ("studies", "study"),
+            ("happier", "happy"),
+            ("happiest", "happy"),
+            ("colors", "colour"),
+            ("analyzing", "analyse"),
+            ("criteria", "criterion"),
+            ("reordering", "reorder"),
+            ("programmes", "programme"),
+            ("axes", "axe, US ax"),
+            ("meanings", "meaning"),
+            ("settings", "setting"),
+            ("feelings", "feeling"),
+            ("runs", "run"),
+            ("theses", "thesis"),
+            ("ordering,", "order"),
+        ]
+        for (selected, headword) in redirects {
+            XCTAssertTrue(
+                SystemDictionary.isRedirect(headword: headword, from: selected),
+                "\(selected) → \(headword)"
+            )
+        }
+
+        let notRedirects: [(selected: String, headword: String)] = [
+            ("e-mail", "email, e-mail"),
+            ("email", "email, e-mail"),
+            ("crepe", "crêpe, crepe"),
+            ("crêpe", "crêpe, crepe"),
+            ("naive", "naive, naïve"),
+            ("naïve", "naive, naïve"),
+            ("Nehru", "Nehru, Jawaharlal"),
+            ("Numerical", "numerical"),
+            ("better", SystemDictionary.splitHead("better 1", term: "better").headword),
+            ("cafe", "cafe"),
+            ("Order", "order"),
+            ("ordered", "ordered"),
+            ("running", "running"),
+            ("building", "building"),
+            ("setting", "setting"),
+            ("meaning", "meaning"),
+            ("went", "went"),
+            ("children", "children"),
+            ("taking", "taking"),
+            ("took", "took"),
+            ("", "order"),
+            ("   ", "order"),
+            ("order", ""),
+            ("order", "   "),
+            ("", ""),
+        ]
+        for (selected, headword) in notRedirects {
+            XCTAssertFalse(
+                SystemDictionary.isRedirect(headword: headword, from: selected),
+                "\(selected) → \(headword)"
+            )
+        }
+    }
 }

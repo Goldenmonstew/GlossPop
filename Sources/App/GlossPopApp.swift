@@ -1222,20 +1222,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let sys = systemHit {
             resetWordCard()
             panel.model.systemEntry = sys
+            let runsAI = mode.runsAIDictionary(
+                onSystemHitRedirected: panel.model.systemEntryIsRedirect,
+                hasAIDictionaryEngine: BYOKConfig.isReady
+            )
             // Restore the v0.1.13 English-only nudge: a pure-English entry usually means no 中文 dictionary
             // is enabled — point at Dictionary.app instead of a generic claim.
             let sysSubtitle = sys.hasCJK ? String(localized: "System dictionary · offline · entries follow your Dictionary.app setup")
                                          : String(localized: "System dictionary · offline · add dictionaries in Dictionary.app for your language")
             // Honest footer: when an AI request is about to go out, don't show a pure-offline label.
-            panel.model.subtitle = mode.alwaysAI ? String(localized: "System dictionary · offline · querying the AI dictionary…") : sysSubtitle
-            panel.model.aiState = mode.alwaysAI ? .loading : .none
+            panel.model.subtitle = runsAI ? String(localized: "System dictionary · offline · querying the AI dictionary…") : sysSubtitle
+            panel.model.aiState = runsAI ? .loading : .none
             publishWordResultActions(enrichSavedEntry: true)
             panel.present()
             startPronunciationLookup()
             if !launchMode.isDemo {
                 HistoryStore.record(source: source, result: sys.body.isEmpty ? sys.headword : sys.body, subtitle: sysSubtitle)
             }
-            if mode.alwaysAI {
+            if runsAI {
                 _ = await runAIDictionary(id: id, kind: kind, source: source, src: src, tgt: tgt, hasSystem: true)
             }
             return
@@ -2384,15 +2388,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Looks up the headword's pronunciation groups off the main actor; the result is dropped when the
-    /// card has changed meanwhile. Text that cannot be English gets no groups at once.
+    /// card has changed meanwhile. Redirected system entries and text that cannot be English get no groups at once.
     private func startPronunciationLookup() {
         pronunciationLookup?.cancel()
         guard let context = panel.model.context else { return }
         let cardID = context.cardID
         let term = context.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard HeadwordReadings.shouldLookUpGroups(
-            sourceLanguage: context.sourceLanguage, headword: term, likelyLanguage: context.likelySourceLanguage
-        ) else {
+        guard !panel.model.systemEntryIsRedirect,
+              HeadwordReadings.shouldLookUpGroups(
+                  sourceLanguage: context.sourceLanguage, headword: term, likelyLanguage: context.likelySourceLanguage
+              ) else {
             applyPronunciationGroups([], cardID: cardID)
             return
         }
@@ -2400,7 +2405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled else { return }
             let lookup = Task.detached(priority: .userInitiated) { () -> [PronunciationGroup] in
                 guard !Task.isCancelled else { return [] }
-                return SystemDictionary.pronunciationGroups(for: term)
+                return SystemDictionary.headwordPronunciationGroups(for: term)
             }
             let groups = await withTaskCancellationHandler {
                 await lookup.value

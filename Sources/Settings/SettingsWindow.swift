@@ -446,11 +446,14 @@ private struct SettingsView: View {
             Form {
                 headerSection
                 generalSection
+                sentencesSection
                 modelSection
                 systemDictSection
                 outputSection
                 pronunciationSection
-                advancedSection
+                if sentenceTranslationMode.usesModelTranslation {
+                    advancedSection
+                }
                 captureSection
             }
             .formStyle(.grouped)
@@ -637,9 +640,12 @@ private struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var modelSection: some View {
-        Section("Translation model") {
+    @ViewBuilder private var sentencesSection: some View {
+        Section("Sentences") {
             sentenceTranslationPicker
+            if sentenceTranslationMode.usesModelTranslation {
+                Toggle("Syntax analysis", isOn: $sentenceEnabled)
+            }
             if sentenceTranslationMode.showsInstantEngineSettings {
                 Picker("Instant engine", selection: $instantSentenceEngine) {
                     ForEach(InstantSentenceEngine.choices(supportsSystemTranslation: AppleSentenceTranslator.isSupported),
@@ -656,6 +662,18 @@ private struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var modelSection: some View {
+        Section("Translation model") {
+            Text(TranslationModelUsage.of(
+                sentenceMode: sentenceTranslationMode,
+                dictionaryMode: dictMode
+            ).caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Picker("Provider", selection: $provider) {
                 Section("International") {
                     ForEach(ProviderCatalog.presets.filter { $0.region == .global }) { Text($0.name).tag($0.id) }
@@ -912,8 +930,6 @@ private struct SettingsView: View {
             Picker("Second language (study / AI definition language)", selection: $secondLang) {
                 ForEach(langChoices(including: secondLang), id: \.self) { Text(TargetLanguage.label($0)).tag($0) }
             }
-            Toggle("Sentences → translation + syntax analysis", isOn: $sentenceEnabled)
-                .disabled(!sentenceTranslationMode.allowsSentenceAnalysis)
             Text("Translates into your first language; text already in it goes to the second. AI dictionary: second-language definition + first-language meaning.")
                 .font(.caption).foregroundStyle(.secondary)
         }

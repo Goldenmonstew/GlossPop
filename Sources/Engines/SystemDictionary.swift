@@ -137,6 +137,20 @@ enum SystemDictionary {
         return folded.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
+    /// Whether the dictionary answered `term` with a different entry's headword (e.g. "ordering" →
+    /// "order"). A comma-separated headword is not a redirect when any comma-separated component
+    /// matches `term` under `phraseNorm`, covering spelling-variant lists ("email, e-mail",
+    /// "crêpe, crepe") and "Surname, Forenames" biography entries ("Nehru, Jawaharlal").
+    static func isRedirect(headword: String, from term: String) -> Bool {
+        let normalizedHeadword = phraseNorm(headword)
+        let normalizedTerm = phraseNorm(term)
+        guard !normalizedHeadword.isEmpty, !normalizedTerm.isEmpty else { return false }
+        if normalizedHeadword == normalizedTerm { return false }
+        return !headword.split(separator: ",").contains {
+            phraseNorm(String($0).trimmingCharacters(in: .whitespacesAndNewlines)) == normalizedTerm
+        }
+    }
+
     /// Pinyin (or zhuyin-ish romanization) token: pure letters/hyphen/apostrophe with at least one
     /// NON-ASCII letter (tone marks, ɡ) — never a plain English word and never CJK.
     private static func isPinyinToken(_ s: String) -> Bool {

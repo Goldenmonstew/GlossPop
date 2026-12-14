@@ -43,6 +43,7 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 - **Esc** or click away to dismiss. The selection in the source app stays intact.
 - Open **Settings…** from the menu-bar icon to choose the target language, output mode, and translation engine.
 - On a card for an English word or phrase (including phrasal verbs such as *give up*, and words the system dictionary does not have), the ↗ button looks it up in the Cambridge Dictionary in your browser.
+- When the system dictionary files a word under another form (*ordering* under *order*, *colors* under *colour*), the card keeps the word you selected, reads it aloud as written and shows the entry as “→ order”. With *Offline first, AI for missing words*, the AI dictionary also explains the exact form.
 
 ## Personal vocabulary (v1.1)
 
@@ -59,7 +60,7 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 
 ## Translate sentences without a cloud model (v1.3)
 
-Settings ▸ *Translation model* ▸ **Sentence translation** decides who translates a sentence:
+Settings ▸ *Sentences* ▸ **Sentence translation** decides who translates a sentence:
 
 - **Instant first** (default) — an on-device translation appears at once, then your model's translation replaces it once it has caught up, and adds the analysis.
 - **Model only** — sentences go straight to your model, as before.
@@ -70,7 +71,7 @@ Settings ▸ *Translation model* ▸ **Sentence translation** decides who transl
 - **macOS** — Apple's built-in translation (macOS 26 or later). Download the languages you need in System Settings ▸ General ▸ Language & Region ▸ Translation Languages.
 - **Local model** — a small translation model run through [llama.cpp](https://github.com/ggml-org/llama.cpp), noticeably better with idioms. Install llama.cpp (`brew install llama.cpp`), download [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) in GGUF format (about 1.1 GB; see its model card for the licence), and choose the file in Settings. GlossPop starts `llama-server` only when a sentence needs it, lets it unload the model after ten idle minutes, and stops it when you quit. It uses about 1.5 GB of memory while loaded and translates a sentence in about a second on Apple silicon. It covers 30-odd languages and needs no language downloads.
 
-Sentence analysis (subject/predicate/object, grammar points) still needs a general model; on-device translation gives the translation only.
+Sentence analysis (subject/predicate/object, grammar points) still needs a general model; on-device translation gives the translation only. **Syntax analysis** turns it on or off and is hidden when sentences are offline only, as are custom prompts.
 
 ## Bring your own model (BYOK)
 
@@ -78,7 +79,7 @@ Sentence analysis (subject/predicate/object, grammar points) still needs a gener
   <img src="docs/settings.png" width="420" alt="GlossPop settings: provider, model, reasoning effort and model compatibility assessment">
 </p>
 
-Settings ▸ *Translation model*:
+Settings ▸ *Translation model* (the line at the top says what currently uses the model: sentence translation, the AI dictionary, or only **Explain with AI**):
 
 1. **Provider / Endpoint** — choose an OpenAI or Anthropic Messages provider, or configure a custom relay/local endpoint. Alibaba Cloud Model Studio has separate built-in **OpenAI-compatible** and **Anthropic-compatible** presets; to use a workspace-specific API Host, select **Custom / relay** and enter that host with the matching API format and path.
 2. **API key** — stored in your macOS **Keychain**, never anywhere else, separately for each endpoint (scheme, host and port, so `http://` and `https://` on the same host never share a key): a key is only ever sent to the endpoint it was entered for, and switching provider shows that provider's own key. Custom relays support Bearer, `x-api-key`, or no authentication; provider-specific OAuth and request-signing schemes are not supported. **Automatic** uses Bearer for OpenAI, `x-api-key` for Anthropic, and no API key for localhost.

@@ -419,6 +419,58 @@ final class SentenceTranslationPolicyTests: XCTestCase {
         XCTAssertFalse(SentenceTranslationMode.modelOnly.showsInstantEngineSettings)
     }
 
+    func testExpectedBehaviourOnlyModesUsingModelTranslationReportIt() {
+        XCTAssertTrue(SentenceTranslationMode.instantFirst.usesModelTranslation)
+        XCTAssertTrue(SentenceTranslationMode.modelOnly.usesModelTranslation)
+        XCTAssertFalse(SentenceTranslationMode.offlineOnly.usesModelTranslation)
+    }
+
+    func testExpectedBehaviourTranslationModelUsageTruthTable() {
+        let cases: [(SentenceTranslationMode, DictionaryMode, TranslationModelUsage)] = [
+            (.instantFirst, .offline, .sentencesAndExplainButton),
+            (.instantFirst, .offlineThenAI, .sentencesAndDictionary),
+            (.instantFirst, .offlinePlusAI, .sentencesAndDictionary),
+            (.instantFirst, .aiOnly, .sentencesAndDictionary),
+
+            (.modelOnly, .offline, .sentencesAndExplainButton),
+            (.modelOnly, .offlineThenAI, .sentencesAndDictionary),
+            (.modelOnly, .offlinePlusAI, .sentencesAndDictionary),
+            (.modelOnly, .aiOnly, .sentencesAndDictionary),
+
+            (.offlineOnly, .offline, .explainButtonOnly),
+            (.offlineOnly, .offlineThenAI, .dictionaryOnly),
+            (.offlineOnly, .offlinePlusAI, .dictionaryOnly),
+            (.offlineOnly, .aiOnly, .dictionaryOnly),
+        ]
+        XCTAssertEqual(cases.count, SentenceTranslationMode.allCases.count * DictionaryMode.allCases.count)
+        for (sentenceMode, dictionaryMode, expected) in cases {
+            XCTAssertEqual(
+                TranslationModelUsage.of(sentenceMode: sentenceMode, dictionaryMode: dictionaryMode),
+                expected,
+                "\(sentenceMode) / \(dictionaryMode)"
+            )
+        }
+    }
+
+    func testExpectedBehaviourTranslationModelUsageCaptionsDescribeEachCombination() {
+        XCTAssertEqual(
+            TranslationModelUsage.sentencesAndDictionary.caption,
+            String(localized: "Used to translate sentences and for the AI dictionary.")
+        )
+        XCTAssertEqual(
+            TranslationModelUsage.sentencesAndExplainButton.caption,
+            String(localized: "Used to translate sentences, and for words when you click “Explain with AI”.")
+        )
+        XCTAssertEqual(
+            TranslationModelUsage.dictionaryOnly.caption,
+            String(localized: "Sentences are translated offline. This model is used for the AI dictionary.")
+        )
+        XCTAssertEqual(
+            TranslationModelUsage.explainButtonOnly.caption,
+            String(localized: "Only used when you click “Explain with AI” on a word the system dictionary doesn't have.")
+        )
+    }
+
     func testExpectedBehaviourOfflineDictionaryCaptionFollowsSentenceTranslationMode() {
         let shortCaption = String(localized: "macOS system dictionary only (offline, instant). A miss shows an “Explain with AI” button — nothing is ever sent automatically.")
         let longCaption = String(localized: "macOS system dictionary only (offline, instant). A miss shows an “Explain with AI” button — nothing is ever sent automatically. Sentences still use your translation model.")

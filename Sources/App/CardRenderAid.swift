@@ -613,6 +613,22 @@ enum CardRenderAid {
         recordAI.senses = [Sense(partOfSpeech: "noun", definition: "information kept for later use", translation: "记录")]
         fixtures.append(Fixture(name: "word-system-and-ai", model: wordModel(
             speech: speech, source: "record", entry: recordEntry, aiEntry: recordAI, groups: record)))
+        let orderEntry = entry(
+            "order", "BrE ˈɔːdə, AmE ˈɔrdər",
+            "A. noun\n① (arrangement) 条理；顺序\n② (command) 命令；指令",
+            hasCJK: true
+        )
+        fixtures.append(Fixture(name: "word-redirect", model: wordModel(
+            speech: speech, source: "ordering", entry: orderEntry, groups: [])))
+        var orderingAI = DictionaryEntry()
+        orderingAI.headword = "ordering"
+        orderingAI.pronunciation = "/ˈɔːdərɪŋ/"
+        orderingAI.senses = [
+            Sense(partOfSpeech: "noun", definition: "the arrangement of things in a sequence", translation: "排序；排列"),
+            Sense(partOfSpeech: "verb", definition: "requesting goods or giving a command", translation: "订购；命令"),
+        ]
+        fixtures.append(Fixture(name: "word-redirect-ai", model: wordModel(
+            speech: speech, source: "ordering", entry: orderEntry, aiEntry: orderingAI, groups: [])))
         // Too wide for one line: the accents stack.
         let long = [PronunciationGroup(label: "", variants: [
             v(.british, "ˌantɪdɪsɪˌstablɪʃmənˈtɛːrɪənɪz(ə)m"), v(.american, "ˌæn(t)iˌdɪsəˌstæblɪʃmənˈtɛriəˌnɪzəm"),

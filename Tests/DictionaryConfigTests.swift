@@ -44,4 +44,26 @@ final class DictionaryConfigTests: XCTestCase {
         XCTAssertNil(DictionaryConfig.migratedMode(legacyDictionaryOff: nil, byokReady: false))
         XCTAssertNil(DictionaryConfig.migratedMode(legacyDictionaryOff: false, byokReady: false))
     }
+
+    // MARK: - AI dictionary policy on system hits
+
+    func testRunsAIDictionaryOnSystemHitsAcrossModesRedirectsAndEngine() {
+        for mode in DictionaryMode.allCases {
+            for redirected in [false, true] {
+                for hasEngine in [false, true] {
+                    let expected: Bool
+                    switch mode {
+                    case .offlinePlusAI: expected = true
+                    case .offlineThenAI: expected = redirected && hasEngine
+                    case .offline, .aiOnly: expected = false
+                    }
+                    XCTAssertEqual(
+                        mode.runsAIDictionary(onSystemHitRedirected: redirected, hasAIDictionaryEngine: hasEngine),
+                        expected,
+                        "\(mode.rawValue), redirected=\(redirected), hasEngine=\(hasEngine)"
+                    )
+                }
+            }
+        }
+    }
 }
