@@ -12,6 +12,8 @@ enum SettingsAssessmentDemo: String, CaseIterable {
     case anthropicRelay = "--demo-settings-anthropic-relay"
     case anthropicWorkspace = "--demo-settings-anthropic-workspace"
     case localModel = "--demo-settings-local-model"
+    case localModelDownloading = "--demo-settings-local-model-downloading"
+    case localModelFailed = "--demo-settings-local-model-failed"
 
     init?(arguments: [String]) {
         guard let match = Self.allCases.first(where: { arguments.contains($0.rawValue) }) else {
@@ -24,10 +26,22 @@ enum SettingsAssessmentDemo: String, CaseIterable {
         self == .running ? .sentence : nil
     }
 
+    var isLocalModel: Bool {
+        [.localModel, .localModelDownloading, .localModelFailed].contains(self)
+    }
+
+    @MainActor var modelLibrary: LocalModelLibrary {
+        switch self {
+        case .localModelDownloading: return .demo(.downloading(receivedBytes: 440_401_920))
+        case .localModelFailed: return .demo(.failed(.network, partialBytes: 536_870_912))
+        default: return .demo(.installed)
+        }
+    }
+
     var report: ModelCapabilityReport? {
         let passed = ModelCapabilityCheck(latency: .milliseconds(1_200), outcome: .passed)
         switch self {
-        case .running, .localModel:
+        case .running, .localModel, .localModelDownloading, .localModelFailed:
             return nil
         case .compatible, .anthropic, .anthropicRelay, .anthropicWorkspace:
             return ModelCapabilityReport(
@@ -118,6 +132,7 @@ private struct SettingsSeed {
     let assessmentProgress: ModelCapabilityStage?
     let scrollsToAssessment: Bool
     let isLocalModelDemo: Bool
+    let modelLibrary: LocalModelLibrary
 
     static func live() -> SettingsSeed {
         let preset = ProviderCatalog.match(
@@ -161,7 +176,8 @@ private struct SettingsSeed {
             assessmentReport: nil,
             assessmentProgress: nil,
             scrollsToAssessment: false,
-            isLocalModelDemo: false
+            isLocalModelDemo: false,
+            modelLibrary: .shared
         )
     }
 
@@ -170,7 +186,8 @@ private struct SettingsSeed {
         let isAnthropicWorkspace = demo == .anthropicWorkspace
         let isCustomAnthropic = isAnthropicRelay || isAnthropicWorkspace
         let isAnthropic = demo == .anthropic || isCustomAnthropic
-        let isLocalModel = demo == .localModel
+        let isLocalModel = demo.isLocalModel
+        let modelLibrary = demo.modelLibrary
         return SettingsSeed(
             isDemo: true,
             provider: isCustomAnthropic ? "custom" : isAnthropic ? "dashscope-anthropic" : "custom",
@@ -192,9 +209,9 @@ private struct SettingsSeed {
             dictMode: .offlinePlusAI,
             sentenceTranslationMode: .instantFirst,
             instantSentenceEngine: isLocalModel || !AppleSentenceTranslator.isSupported ? .localModel : .macOS,
-            localTranslation: isLocalModel ? LocalTranslationSettings(
-                modelPath: "Hy-MT2-1.8B-Q4_K_M.gguf", serverPath: LocalTranslationSettings.automaticServerPaths.first
-            ) : LocalTranslationSettings(),
+            localTranslation: LocalTranslationSettings(
+                modelPath: demo == .localModel ? modelLibrary.modelURL.path : nil, serverPath: nil
+            ),
             sentenceEnabled: true,
             customPromptEnabled: false,
             customSystemPrompt: "",
@@ -214,7 +231,8 @@ private struct SettingsSeed {
             assessmentReport: demo.report,
             assessmentProgress: demo.progress,
             scrollsToAssessment: !isLocalModel && !isCustomAnthropic,
-            isLocalModelDemo: isLocalModel
+            isLocalModelDemo: isLocalModel,
+            modelLibrary: modelLibrary
         )
     }
 }
@@ -310,6 +328,7 @@ private struct SettingsView: View {
     private let isDemo: Bool
     private let scrollsToAssessment: Bool
     private let isLocalModelDemo: Bool
+    private let modelLibrary: LocalModelLibrary
     private let onSnapshotReady: (@MainActor () -> Void)?
     @State private var provider: String
     @State private var baseURL: String
@@ -353,6 +372,7 @@ private struct SettingsView: View {
     @State private var assessmentReport: ModelCapabilityReport?
     @State private var assessmentProgress: ModelCapabilityStage?
     @State private var activeAssessmentKey: String?
+    @State private var confirmingModelDeletion = false
     private enum Field: Hashable { case base, path, key, model, sysPrompt, userPrompt }
     @FocusState private var focusedField: Field?
 
@@ -360,6 +380,7 @@ private struct SettingsView: View {
         isDemo = seed.isDemo
         scrollsToAssessment = seed.scrollsToAssessment
         isLocalModelDemo = seed.isLocalModelDemo
+        modelLibrary = seed.modelLibrary
         self.onSnapshotReady = onSnapshotReady
         _provider = State(initialValue: seed.provider)
         _baseURL = State(initialValue: seed.baseURL)
@@ -478,6 +499,7 @@ private struct SettingsView: View {
                     }
                     return
                 }
+                modelLibrary.refresh()
                 launchAtLogin = LoginItem.isActive   // re-derive on (re)open so requiresApproval isn't lost
                 loginStatus = LoginItem.requiresApproval ? String(localized: "Approve it in System Settings ▸ General ▸ Login Items") : nil
                 if availableDicts.isEmpty { availableDicts = SystemDictionary.availableNames() }
@@ -545,6 +567,16 @@ private struct SettingsView: View {
             }
             .onChange(of: localTranslation) {
                 saveLocalTranslationSetting { localTranslation.save(defaults: .standard) }
+            }
+            .onChange(of: modelLibrary.modelPathChange) { _, change in
+                // A finished download or a deletion changed the saved model path; mirror only that change,
+                // so a file chosen here in the meantime is kept.
+                guard !isDemo, let change else { return }
+                if let path = change.path {
+                    localTranslation.modelPath = path
+                } else if localTranslation.modelPath == change.replacing {
+                    localTranslation.modelPath = nil
+                }
             }
             .onChange(of: sentenceEnabled) {
                 if !isDemo { BYOKConfig.sentenceAnalysisEnabled = sentenceEnabled }
@@ -822,7 +854,29 @@ private struct SettingsView: View {
         }
     }
 
+    private var showsModelDownload: Bool {
+        isDemo ? isLocalModelDemo : LocalTranslationSettings.isAppleSilicon
+    }
+
+    private var bundledServerAvailable: Bool {
+        if isDemo { return isLocalModelDemo }
+        return LocalTranslationSettings.bundledServerPath.map { FileManager.default.isExecutableFile(atPath: $0) } ?? false
+    }
+
     @ViewBuilder private var localTranslationRows: some View {
+        if showsModelDownload {
+            LabeledContent {
+                modelDownloadControls
+            } label: {
+                Text(verbatim: "Hy-MT2 1.8B")
+            }
+            if let message = modelDownloadMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
         LabeledContent("Model file") {
             HStack {
                 Text(localTranslation.modelPath.map { ($0 as NSString).lastPathComponent } ?? "—")
@@ -833,29 +887,127 @@ private struct SettingsView: View {
         }
         LabeledContent("llama-server") {
             HStack {
-                Text(localTranslation.serverPath ?? (isDemo ? nil : localTranslation.resolveServer()?.path) ?? "—")
+                Text(llamaServerDescription)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if localTranslation.serverPath != nil, bundledServerAvailable {
+                    Button("Use Built-in") { localTranslation.serverPath = nil }
+                }
                 Button("Choose…") { chooseLocalTranslationFile(isModel: false) }
             }
         }
-        let ready = Text("Local model is ready.").font(.caption).foregroundStyle(.secondary)
-        if isLocalModelDemo {
-            if let onSnapshotReady {
-                snapshotWhenVisible(ready, onReady: onSnapshotReady)
-            } else {
-                ready
-            }
-        } else if case .failure(let reason) = isDemo ? .failure(.localModelNotChosen) : localTranslation.configuration() {
-            Text(SentenceTranslationPolicy.unavailableCard(for: reason).title)
+        if !modelLibrary.isBusy, let readiness = localModelReadiness {
+            Text(readiness)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        } else {
-            ready
         }
-        Text("GlossPop starts a llama.cpp server on this Mac only when needed. Text sent to the local engine stays on this Mac. Use the Hy-MT2 1.8B translation model (GGUF). You can install llama.cpp with Homebrew.")
+        let caption = localTranslationCaption
             .font(.caption)
             .foregroundStyle(.secondary)
+        if isLocalModelDemo, let onSnapshotReady {
+            snapshotWhenVisible(caption, onReady: onSnapshotReady)
+        } else {
+            caption
+        }
+    }
+
+    private var localModelReadiness: String? {
+        if isDemo {
+            return isLocalModelDemo && modelLibrary.phase == .installed ? String(localized: "Local model is ready.") : nil
+        }
+        switch localTranslation.configuration() {
+        case .success:
+            return String(localized: "Local model is ready.")
+        case .failure(.localModelNotChosen) where showsModelDownload:
+            // The download row already offers the model.
+            return nil
+        case .failure(let reason):
+            return SentenceTranslationPolicy.unavailableCard(for: reason).title
+        }
+    }
+
+    private var localTranslationCaption: Text {
+        if showsModelDownload, bundledServerAvailable {
+            return Text("GlossPop downloads Hy-MT2 1.8B (Tencent, Apache-2.0) only when you click Download: from Hugging Face, or ModelScope if that fails. It checks the file before use and runs it with its built-in llama.cpp server on this Mac only when needed. Text sent to the local engine stays on this Mac.")
+        }
+        return Text("GlossPop starts a llama.cpp server on this Mac only when needed. Text sent to the local engine stays on this Mac. Use the Hy-MT2 1.8B translation model (GGUF). You can install llama.cpp with Homebrew.")
+    }
+
+    private var llamaServerDescription: String {
+        if let path = localTranslation.serverPath { return path }
+        if isDemo { return isLocalModelDemo ? String(localized: "Built-in") : "—" }
+        guard let resolved = localTranslation.resolveServer()?.path else { return "—" }
+        return LocalTranslationSettings.usesBundledServer(resolved) ? String(localized: "Built-in") : resolved
+    }
+
+    @ViewBuilder private var modelDownloadControls: some View {
+        let library = modelLibrary
+        let total = library.artifact.size
+        HStack {
+            switch library.phase {
+            case .absent(let partial), .failed(_, let partial):
+                if partial > 0 {
+                    Button("Resume") { library.download() }
+                    Button("Delete…") { confirmingModelDeletion = true }
+                } else {
+                    Button("Download (\(total.formatted(.byteCount(style: .file))))") { library.download() }
+                }
+            case .downloading(let received):
+                ProgressView(value: Double(received), total: Double(total))
+                    .frame(width: 160)
+                Button("Cancel") { library.cancel() }
+            case .verifying:
+                ProgressView()
+                    .controlSize(.small)
+                Text("Verifying…")
+                    .foregroundStyle(.secondary)
+            case .installed:
+                if localTranslation.modelPath == library.modelURL.path {
+                    Text("Downloaded")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button("Use") { localTranslation.modelPath = library.modelURL.path }
+                }
+                Button("Delete…") { confirmingModelDeletion = true }
+            }
+        }
+        .confirmationDialog("Delete the downloaded model?", isPresented: $confirmingModelDeletion) {
+            Button("Delete", role: .destructive) { library.delete() }
+        } message: {
+            Text("You can download it again at any time.")
+        }
+    }
+
+    private static func downloadProgress(_ received: Int64, of total: Int64) -> String {
+        let received = received.formatted(.byteCount(style: .file))
+        let total = total.formatted(.byteCount(style: .file))
+        return String(localized: "\(received) of \(total)", comment: "Model download progress: bytes received of the file size.")
+    }
+
+    private var modelDownloadMessage: String? {
+        let total = modelLibrary.artifact.size
+        let failure: LocalModelDownloadFailure
+        switch modelLibrary.phase {
+        case .downloading(let received):
+            return Self.downloadProgress(received, of: total)
+        case .absent(let partial):
+            return partial > 0 ? Self.downloadProgress(partial, of: total) : nil
+        case .failed(let reason, _):
+            failure = reason
+        case .verifying, .installed:
+            return nil
+        }
+        switch failure {
+        case .notEnoughSpace(let shortfall):
+            let amount = shortfall.formatted(.byteCount(style: .file))
+            return String(localized: "Not enough disk space. Free up \(amount) and try again.")
+        case .network:
+            return String(localized: "The download stopped. Check your internet connection and try again.")
+        case .verificationFailed:
+            return String(localized: "The download was damaged and has been deleted. Try again.")
+        case .storage:
+            return String(localized: "GlossPop couldn't save the model file.")
+        }
     }
 
     private func saveLocalTranslationSetting(_ save: () -> Void) {

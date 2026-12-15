@@ -65,6 +65,10 @@ DEVELOPER_ID="$(security find-identity -v -p codesigning | grep "Developer ID Ap
 [ -x "$SPARKLE_BIN/generate_appcast" ] || { echo "✗ Sparkle tools missing — run a build first to resolve SPM."; exit 1; }
 echo "▶ signing as: $DEVELOPER_ID  ·  version: $VERSION"
 
+# ---- bundled llama-server (reused while its pin is unchanged) ----
+echo "▶ build the bundled llama-server"
+scripts/build-llama-server.sh
+
 # ---- archive ----
 echo "▶ regenerate Xcode project"
 xcodegen generate
@@ -105,6 +109,15 @@ if ! APP_ARCHS="$(lipo -archs "$APP/Contents/MacOS/$EXECUTABLE")" ||
   echo "✗ exported executable architectures: ${APP_ARCHS:-<unavailable>} · expected both arm64 and x86_64"
   exit 1
 fi
+HELPER="$APP/Contents/Helpers/llama-server"
+if [[ ! -x "$HELPER" ]] || [[ "$(lipo -archs "$HELPER")" != "arm64" ]]; then
+  echo "✗ exported app lacks the arm64 llama-server helper at Contents/Helpers"
+  exit 1
+fi
+HELPER_SIGNATURE="$(codesign -dvv "$HELPER" 2>&1)"
+for expected in "Authority=Developer ID Application" "TeamIdentifier=$TEAM_ID" "Timestamp=" "(runtime)"; do
+  grep -qF -- "$expected" <<<"$HELPER_SIGNATURE" || { echo "✗ llama-server signature lacks: $expected"; exit 1; }
+done
 codesign --verify --deep --strict --verbose=2 "$APP"
 
 # ---- DMG ----

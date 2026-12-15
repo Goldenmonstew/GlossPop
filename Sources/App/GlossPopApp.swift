@@ -344,9 +344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             presentSettingsSnapshot(demo: demo, path: path)
             return
         }
-        if launchMode.settingsDemo == .localModel {
+        if let demo = launchMode.settingsDemo, demo.isLocalModel {
             NSApp.mainMenu = Self.makeMainMenu()
-            settingsController.show(demo: .localModel)
+            settingsController.show(demo: demo)
             return
         }
         if let source = launchMode.demoTranslation {
@@ -405,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let localDirectory = LocalTranslationServer.supportDirectory()
         LocalTranslationServer.cleanUpOrphanedDemos(in: localDirectory)
         localServer(directory: localDirectory).cleanUpPreviousServer()
+        LocalModelLibrary.shared.onSettingsChange = { [weak self] in self?.localTranslationSettingsDidChange() }
         BYOKConfig.migrateURLSplitIfNeeded()   // split a legacy full base URL into host + path (one-time)
         BYOKConfig.migrateLegacyAPIKeyIfNeeded()   // legacy single API key → the saved endpoint's key (one-time)
         TargetLanguage.migrate()               // legacy single target.override → first/second language (one-time)

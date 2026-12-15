@@ -104,3 +104,25 @@ final class LocalTranslationSettingsTests: XCTestCase {
         }
     }
 }
+
+final class LocalTranslationServerPathTests: XCTestCase {
+    func testAutomaticSearchTriesTheBundledServerBeforeHomebrewOnAppleSilicon() throws {
+        let homebrew = ["/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"]
+        XCTAssertEqual(LocalTranslationSettings.homebrewServerPaths, homebrew)
+        guard LocalTranslationSettings.isAppleSilicon else {
+            XCTAssertNil(LocalTranslationSettings.bundledServerPath)
+            XCTAssertEqual(LocalTranslationSettings.automaticServerPaths, homebrew)
+            return
+        }
+        let bundled = try XCTUnwrap(LocalTranslationSettings.bundledServerPath)
+        XCTAssertEqual(bundled, Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/llama-server").path)
+        XCTAssertEqual(LocalTranslationSettings.automaticServerPaths, [bundled] + homebrew)
+        XCTAssertTrue(LocalTranslationSettings.usesBundledServer(bundled))
+        XCTAssertFalse(LocalTranslationSettings.usesBundledServer(homebrew[0]))
+        XCTAssertFalse(LocalTranslationSettings.usesBundledServer(nil))
+
+        let settings = LocalTranslationSettings(modelPath: nil, serverPath: nil)
+        XCTAssertEqual(settings.resolveServer(isExecutable: { $0 == bundled || $0 == homebrew[0] })?.path, bundled)
+        XCTAssertEqual(settings.resolveServer(isExecutable: { $0 == homebrew[0] })?.path, homebrew[0])
+    }
+}

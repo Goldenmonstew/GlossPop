@@ -14,7 +14,7 @@ else
 SIGNING = CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$(SIGN_ID)"
 endif
 
-.PHONY: gen build test run clean
+.PHONY: gen build test run clean llama-server
 
 gen:
 	xcodegen generate
@@ -34,6 +34,10 @@ test: gen
 
 run: build
 	open build/Build/Products/Debug/GlossPop.app
+
+# Builds the pinned llama-server that `make build` bundles for the local engine (needs cmake).
+llama-server:
+	scripts/build-llama-server.sh
 
 clean:
 	rm -rf build build-test $(PROJECT)

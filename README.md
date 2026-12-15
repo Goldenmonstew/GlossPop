@@ -69,7 +69,7 @@ Settings ▸ *Sentences* ▸ **Sentence translation** decides who translates a s
 **Instant engine** chooses the on-device translator:
 
 - **macOS** — Apple's built-in translation (macOS 26 or later). Download the languages you need in System Settings ▸ General ▸ Language & Region ▸ Translation Languages.
-- **Local model** — a small translation model run through [llama.cpp](https://github.com/ggml-org/llama.cpp), noticeably better with idioms. Install llama.cpp (`brew install llama.cpp`), download [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) in GGUF format (about 1.1 GB; see its model card for the licence), and choose the file in Settings. GlossPop starts `llama-server` only when a sentence needs it, lets it unload the model after ten idle minutes, and stops it when you quit. It uses about 1.5 GB of memory while loaded and translates a sentence in about a second on Apple silicon. It covers 30-odd languages and needs no language downloads.
+- **Local model** — Tencent's [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) translation model (Apache-2.0), run through [llama.cpp](https://github.com/ggml-org/llama.cpp) and noticeably better with idioms. On Apple silicon, click **Download (1.13 GB)** in Settings: GlossPop fetches the official GGUF from Hugging Face, or from ModelScope if that fails, resumes an interrupted download, checks its SHA-256 before use and keeps it in its Application Support folder (**Delete…** removes it). A pinned, Metal-accelerated `llama-server` ships inside the app, so there is nothing else to install. On Intel Macs, or to use another GGUF or server, install llama.cpp (`brew install llama.cpp`) and pick the files with **Choose…**. GlossPop starts `llama-server` only when a sentence needs it, lets it unload the model after ten idle minutes, and stops it when you quit. It uses about 1.5 GB of memory while loaded and translates a sentence in about a second on Apple silicon. It covers 30-odd languages and needs no language downloads.
 
 Sentence analysis (subject/predicate/object, grammar points) still needs a general model; on-device translation gives the translation only. **Syntax analysis** turns it on or off and is hidden when sentences are offline only, as are custom prompts.
 
@@ -91,7 +91,7 @@ When the endpoint is a cloud/relay host, the panel's footer is badged **“cloud
 ## Privacy
 
 - **Zero clipboard by default**, and the word/phrase path can run fully offline (macOS system dictionary). None of your selected text is ever sent to a cloud host until you configure one and confirm it once via **Check compatibility**; that check reads no selection, clipboard, history or vocabulary, sends only its disclosed built-in sample text and prompts, and never sends or assesses your custom prompts. Fetching the model list contacts the endpoint with the API key entered for that endpoint and sends no text. If an endpoint redirects to a different address (another host, port or scheme), GlossPop refuses to follow it, so neither your key nor your text reaches that address.
-- **On-device features stay on your Mac.** Pronunciation, the macOS instant engine and the local translation model send nothing over the network. The local model's `llama-server` listens on the loopback interface only and is protected by a random key created for each launch. GlossPop never downloads a model or llama.cpp for you.
+- **On-device features stay on your Mac.** Pronunciation, the macOS instant engine and the local translation model send nothing over the network. The local model's `llama-server` listens on the loopback interface only and is protected by a random key created for each launch. GlossPop downloads the translation model only when you click **Download**, from Hugging Face or ModelScope; the request carries none of your text or settings. It never downloads executable code: `llama-server` ships inside the signed app.
 - **Cambridge Dictionary links.** The ↗ button opens the word or phrase on dictionary.cambridge.org in your browser, and only when you click it; GlossPop itself never contacts the site.
 - The optional Tier-2 “synthetic copy” fallback (for apps that don't expose selection, e.g. Safari/Electron) is **off by default**; when on, it restores your clipboard immediately.
 - By default, your selection isn't stored or logged. If you enable **Translation History**, selections and their available results are kept locally in plain text; explicitly saving a word or phrase also stores that selected term and its dictionary results in the local vocabulary.
@@ -102,10 +102,13 @@ When the endpoint is a cloud/relay host, the panel's footer is badged **“cloud
 Requires Xcode 26+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```bash
-make build   # xcodegen generate + xcodebuild
-make run     # build + launch
-make test    # unit tests
+make llama-server   # optional: build the pinned llama.cpp server bundled for Apple silicon (needs cmake)
+make build          # xcodegen generate + xcodebuild
+make run            # build + launch
+make test           # unit tests
 ```
+
+Without `make llama-server`, the app builds without the bundled server and the local engine falls back to a Homebrew `llama-server`.
 
 Maintainer release pipeline (Developer ID sign → notarize → DMG → Sparkle appcast) lives in [`scripts/release.sh`](scripts/release.sh).
 
@@ -115,4 +118,4 @@ Issues and PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). macOS 15+, Un
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE). © 2026 wanruncong.
+[AGPL-3.0-or-later](LICENSE). © 2026 wanruncong. The app bundles llama.cpp's `llama-server` (MIT); its licence notices are in `GlossPop.app/Contents/Resources/Licenses/llama.cpp`.

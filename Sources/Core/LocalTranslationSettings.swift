@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum InstantSentenceEngine: String, Sendable {
@@ -51,7 +52,30 @@ struct LocalTranslationSettings: Equatable, Sendable {
         defaults.set(serverPath, forKey: Self.serverKey)
     }
 
-    static let automaticServerPaths = ["/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"]
+    static let homebrewServerPaths = ["/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"]
+
+    /// The pinned llama-server inside the app bundle, Apple silicon only. Builds made without
+    /// `make llama-server` lack it and fall back to Homebrew.
+    static var bundledServerPath: String? {
+        guard isAppleSilicon else { return nil }
+        return Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/llama-server").path
+    }
+
+    static var automaticServerPaths: [String] {
+        [bundledServerPath].compactMap { $0 } + homebrewServerPaths
+    }
+
+    /// True on Apple silicon even when GlossPop itself runs under Rosetta.
+    static var isAppleSilicon: Bool {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1
+    }
+
+    static func usesBundledServer(_ path: String?) -> Bool {
+        guard let path, let bundled = bundledServerPath else { return false }
+        return path == bundled
+    }
 
     func resolveServer(
         automaticPaths: [String] = LocalTranslationSettings.automaticServerPaths,

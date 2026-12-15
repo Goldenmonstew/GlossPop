@@ -69,7 +69,7 @@
 **即时翻译引擎** 选择本机翻译引擎：
 
 - **macOS**——苹果系统自带的翻译（需要 macOS 26 或更高版本）。所需语言请在“系统设置 ▸ 通用 ▸ 语言与地区 ▸ 翻译语言”中下载。
-- **本地模型**——通过 [llama.cpp](https://github.com/ggml-org/llama.cpp) 运行的小型翻译模型，习语明显译得更好。安装 llama.cpp（`brew install llama.cpp`），下载 GGUF 格式的 [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF)（约 1.1 GB，许可见其模型页），然后在设置里选中该文件。GlossPop 只在需要翻译句子时才启动 `llama-server`，空闲十分钟后让它卸载模型，退出应用时将其关闭。模型加载后约占 1.5 GB 内存，在 Apple 芯片上翻译一句话大约一秒。它支持三十多种语言，无需下载系统语言包。
+- **本地模型**——腾讯的 [Hy-MT2 1.8B](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF) 翻译模型（Apache-2.0），通过 [llama.cpp](https://github.com/ggml-org/llama.cpp) 运行，习语明显译得更好。在 Apple 芯片的 Mac 上，到设置里点**下载（1.13 GB）**即可：GlossPop 从 Hugging Face 下载官方 GGUF，失败时改从 ModelScope 下载；中断后可以续传，使用前校验 SHA-256，文件存放在它的 Application Support 文件夹（**删除…**可以移除）。应用内自带固定版本、Metal 加速的 `llama-server`，无需另外安装。Intel Mac，或者想换用其他 GGUF 或服务器时，先安装 llama.cpp（`brew install llama.cpp`），再用**选择…**选中文件。GlossPop 只在需要翻译句子时才启动 `llama-server`，空闲十分钟后让它卸载模型，退出应用时将其关闭。模型加载后约占 1.5 GB 内存，在 Apple 芯片上翻译一句话大约一秒。它支持三十多种语言，无需下载系统语言包。
 
 句子解析（主谓宾、语法点）仍需要通用模型；本机翻译只给出译文。**句法分析**开关决定是否解析；句子设为仅离线翻译时，它和自定义提示词都不显示。
 
@@ -91,7 +91,7 @@
 ## 隐私
 
 - **默认零剪贴板**,词/短语路径可完全离线(macOS 系统词典)。在你配置并通过**检查兼容性**确认之前,你的选中文本绝不会发往云端;检查本身不会读取选区、剪贴板、历史记录或生词本,只发送明确披露的内置样例文本与内置提示词,自定义提示词不会发送或参与评估。拉取模型列表会带着为该端点填写的 API 密钥访问端点,但不发送任何文本。如果端点重定向到其他地址(不同的主机、端口或协议),GlossPop 会拒绝跟随,你的密钥和文本都不会发往该地址。
-- **本机功能不出本机。** 发音、macOS 即时引擎和本地翻译模型都不经过网络。本地模型的 `llama-server` 只监听回环地址，并由每次启动随机生成的密钥保护。GlossPop 不会替你下载模型或 llama.cpp。
+- **本机功能不出本机。** 发音、macOS 即时引擎和本地翻译模型都不经过网络。本地模型的 `llama-server` 只监听回环地址，并由每次启动随机生成的密钥保护。只有在你点**下载**时，GlossPop 才从 Hugging Face 或 ModelScope 下载翻译模型，请求里不含你的任何文本或设置。它从不下载可执行代码：`llama-server` 随签名后的应用一起提供。
 - **剑桥词典链接。** 只有在你点按 ↗ 按钮时，浏览器才会在 dictionary.cambridge.org 上打开该词条；GlossPop 本身不会访问该网站。
 - 可选的「合成复制」兜底(针对 Safari/Electron 等不暴露选区的 App)**默认关闭**;开启时也会立即恢复你原来的剪贴板。
 - 默认情况下，选中内容不会被存储或记录。若开启**翻译历史**，选中内容及已有结果会以明文保存在本机；明确收藏单词或短语时，该词语及其词典结果也会写入本机生词本。
@@ -102,10 +102,13 @@
 需要 Xcode 26+ 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)(`brew install xcodegen`)。
 
 ```bash
-make build   # xcodegen generate + xcodebuild
-make run     # 构建并启动
-make test    # 单元测试
+make llama-server   # 可选：构建随应用附带的固定版本 llama.cpp 服务器（Apple 芯片，需要 cmake）
+make build          # xcodegen generate + xcodebuild
+make run            # 构建并启动
+make test           # 单元测试
 ```
+
+不运行 `make llama-server` 时，构建出的应用不带内置服务器，本地引擎会改用 Homebrew 安装的 `llama-server`。
 
 维护者发布流水线(Developer ID 签名 → 公证 → DMG → Sparkle appcast)见 [`scripts/release.sh`](scripts/release.sh)。
 
@@ -115,4 +118,4 @@ make test    # 单元测试
 
 ## 许可证
 
-[AGPL-3.0-or-later](LICENSE)。© 2026 wanruncong。
+[AGPL-3.0-or-later](LICENSE)。© 2026 wanruncong。应用内附带 llama.cpp 的 `llama-server`（MIT），其许可声明位于 `GlossPop.app/Contents/Resources/Licenses/llama.cpp`。
