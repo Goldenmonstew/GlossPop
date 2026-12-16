@@ -80,7 +80,7 @@ extension OpenAICompatibleEngine: StructuredRefineEngine {
                         continue
                     } // → caller falls back to plain refine
                     return .dictionary(entry)
-                case .sentence:
+                case .sentence, .expression, .comparison:
                     let analysis = StructuredJSON.sentence(from: object)
                     if analysis.isEmpty {
                         lastError = RefineError.emptyStructuredResult

@@ -3,7 +3,14 @@ import Foundation
 // Input-aware output DTOs (PLAN §2.5). Plain Sendable structs (always compile on macOS 15); built
 // tolerantly from BYOK JSON or from Foundation Models @Generable mirrors (macOS 26). Defaults make
 // partial data safe to render.
-enum InputKind: String, Sendable { case word, phrase, sentence }
+enum InputKind: String, Sendable {
+    case word, phrase, sentence
+    /// A structured request only, never a card's kind: ways to say a sentence of the reader's own language
+    /// in the language they are writing. The result is a `SentenceAnalysis` with `alternatives`.
+    case expression
+    /// Likewise: the words of the other language that a word of the reader's own can mean, compared.
+    case comparison
+}
 
 struct DictionaryEntry: Sendable {
     var headword: String = ""
@@ -28,7 +35,15 @@ struct SentenceAnalysis: Sendable {
     var literalTranslation: String = ""
     var syntax: SyntaxBreakdown = .init()
     var notes: [String] = []
-    var isEmpty: Bool { refinedTranslation.isEmpty && syntax.isEmpty }
+    var alternatives: [Wording] = []
+    var isEmpty: Bool { refinedTranslation.isEmpty && syntax.isEmpty && alternatives.isEmpty }
+}
+/// One way to say the source in the target language, or one word for it.
+struct Wording: Equatable, Sendable {
+    var text: String = ""
+    var register: String = ""      // e.g. "casual", in the reader's language
+    var usage: String = ""         // when it fits and how it differs, in the reader's language
+    var example: String = ""       // a sentence using it, in the target language; comparisons only
 }
 struct SyntaxBreakdown: Sendable {
     var clauses: [Clause] = []

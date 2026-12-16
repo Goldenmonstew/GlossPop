@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Synchronization
 
-enum CardAction: Equatable { case none, openAccessibility, openSettings, aiDictionary }
+enum CardAction: Equatable { case none, openAccessibility, openSettings, aiDictionary, compareWords, findWordings, openScreenRecording }
 enum AIDictState: Equatable { case none, loading, done, failed }
 enum ResultActionErrorKind: Equatable { case copy, vocabulary, enrichment, dictionaryLink }
 
@@ -44,6 +44,11 @@ final class PanelModel {
     var aiWaitingLong: Bool = false        // set after 10 s while the AI dictionary is still loading
     var aiProvenance: String = ""          // " · 云" / " · 本机" for the AI section label
     var aiNote: String = ""                // failed-state explanation (未配置 / 失败 / 暂无结果)
+    /// The comparison of a word's translations, asked for with its own button below either dictionary.
+    var comparison: SentenceAnalysis?
+    var comparisonState: AIDictState = .none
+    var comparisonProvenance: String = ""
+    var comparisonNote: String = ""        // why it failed
     var essentialSubtitle: Bool = false    // failure/interruption notes must survive 简洁浮窗
     var compact: Bool                        // mirrored so an OPEN panel re-renders when toggled
     var context: PanelRequestContext?
@@ -51,6 +56,8 @@ final class PanelModel {
     var vocabularyDraft: VocabularyDraft?
     var isVocabularySaved = false
     var copyConfirmed = false
+    /// The wording whose own copy button was used last; the footer button confirms only its own copy.
+    var copiedWording: String?
     private(set) var copyFeedbackGeneration: UInt64 = 0
     private(set) var resultActionError: ResultActionFailure?
     /// System dictionary pronunciation groups of the headword; nil until known for this card.
@@ -201,7 +208,7 @@ final class PanelModel {
         switch context.kind {
         case .word, .phrase:
             return CambridgeDictionaryLink.term(spokenHeadword ?? selection) ?? selection
-        case .sentence:
+        case .sentence, .expression, .comparison:
             return CambridgeDictionaryLink.isPhraseLike(context.source) ? selection : nil
         }
     }
@@ -290,11 +297,16 @@ final class PanelModel {
         aiWaitingLong = false
         aiProvenance = ""
         aiNote = ""
+        comparison = nil
+        comparisonState = .none
+        comparisonProvenance = ""
+        comparisonNote = ""
         essentialSubtitle = false
         copyText = nil
         vocabularyDraft = nil
         isVocabularySaved = false
         copyConfirmed = false
+        copiedWording = nil
         copyFeedbackGeneration &+= 1
         resultActionError = nil
         pronunciationGroups = nil
@@ -315,7 +327,7 @@ final class PanelModel {
     }
 
     @discardableResult
-    func applyResultActionOutcome(_ outcome: PanelResultActionOutcome) -> UInt64 {
+    func applyResultActionOutcome(_ outcome: PanelResultActionOutcome, wording: String? = nil) -> UInt64 {
         switch outcome {
         case .ignored:
             break
@@ -323,6 +335,7 @@ final class PanelModel {
             clearResultActionError(kind: .copy)
             copyFeedbackGeneration &+= 1
             copyConfirmed = true
+            copiedWording = wording
         case let .saved(saved):
             clearResultActionError(kind: .vocabulary)
             clearResultActionError(kind: .enrichment)
@@ -358,6 +371,10 @@ final class TranslatePanelController {
     var onResultEvent: ((ResultCardEvent) -> Void)?
     var speechSelfTestFrames: SpeechSelfTestFrameRecorder?
 
+    /// The look-up window while it is open: its card hangs below it instead of opening at the pointer, and
+    /// the window, not the card, decides when both close.
+    weak var anchorWindow: NSWindow?
+
     private var panel: NSPanel?
     private var hosting: NSHostingView<ResultCard>?
     private let monitorsDismissal: Bool
@@ -381,9 +398,19 @@ final class TranslatePanelController {
         model.scrollsHeadword = false
         let panel = panelInstance()
         resize(anchorTop: false)
-        positionNearCursor()
+        if anchorWindow == nil { positionNearCursor() } else { followAnchor() }
         panel.orderFrontRegardless()
-        if monitorsDismissal { installDismissMonitors() }
+        if anchorWindow != nil { removeMonitors() } else if monitorsDismissal { installDismissMonitors() }
+    }
+
+    /// Puts the card directly below the look-up window.
+    func followAnchor() {
+        guard let anchorWindow, let panel else { return }
+        panel.setFrameOrigin(Self.origin(below: anchorWindow.frame, size: panel.frame.size))
+    }
+
+    static func origin(below anchor: NSRect, size: NSSize) -> NSPoint {
+        NSPoint(x: anchor.minX, y: anchor.minY - 8 - size.height)
     }
 
     /// Resizes immediately, keeping the top edge fixed.
@@ -447,61 +474,15 @@ final class TranslatePanelController {
         let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 64),
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
-        p.isFloatingPanel = true
-        p.level = .floating
-        p.hidesOnDeactivate = false
-        p.becomesKeyOnlyIfNeeded = true
-        p.isReleasedWhenClosed = false
-        p.backgroundColor = .clear
-        p.isOpaque = false                       // transparent window — correct compositing/shadow
-        p.animationBehavior = .utilityWindow     // system fade on show/hide, like every Apple transient surface
-        p.hasShadow = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let host = NSHostingView(rootView: ResultCard(
             model: model,
             onAction: { [weak self] action in self?.handleAction(action) },
             onResultEvent: { [weak self] event in self?.onResultEvent?(event) },
             speechSelfTestFrames: speechSelfTestFrames))
-        // REAL chrome at the window level: SwiftUI materials can only blend within the
-        // window — over a clear panel they tint without blurring, fake frost. Tahoe gets Liquid Glass;
-        // macOS 15 gets the literal Look Up material (popover, behind-window).
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.cornerRadius = 16
-            glass.contentView = host
-            p.contentView = glass
-        } else {
-            let vev = NSVisualEffectView()
-            vev.material = .popover
-            vev.blendingMode = .behindWindow
-            vev.state = .active
-            vev.maskImage = Self.roundedMask(radius: 16)
-            host.translatesAutoresizingMaskIntoConstraints = false
-            vev.addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: vev.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: vev.trailingAnchor),
-                host.topAnchor.constraint(equalTo: vev.topAnchor),
-                host.bottomAnchor.constraint(equalTo: vev.bottomAnchor),
-            ])
-            p.contentView = vev
-        }
+        PanelChrome.configure(p, hosting: host)
         hosting = host
         panel = p
         return p
-    }
-
-    /// Stretchable rounded-rect mask so the visual-effect blur clips to the card shape.
-    private static func roundedMask(radius: CGFloat) -> NSImage {
-        let edge = radius * 2 + 1
-        let img = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-        img.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        img.resizingMode = .stretch
-        return img
     }
 
     private func resize(anchorTop: Bool) {
@@ -514,7 +495,7 @@ final class TranslatePanelController {
         let idealHeight = fittingHeight()
         var height = idealHeight
         let oldTop = panel.frame.maxY
-        if anchorTop, let vf = screenForCursor()?.visibleFrame {
+        if anchorTop, let vf = (anchorWindow?.screen ?? screenForCursor())?.visibleFrame {
             // Grow downwards from the fixed top edge, limited by the bottom of the screen. Moving the
             // panel upwards to fit the AI result made the card jump. Excess content scrolls inside the card.
             let availableHeight = max(oldTop - vf.minY, 56)
@@ -572,6 +553,8 @@ final class TranslatePanelController {
     }
 
     var onRunAIDictionary: (() -> Void)?
+    var onCompareWords: (() -> Void)?
+    var onFindWordings: (() -> Void)?
 
     private func handleAction(_ action: CardAction) {
         guard action != .none, action == model.action else { return }
@@ -579,6 +562,9 @@ final class TranslatePanelController {
         case .openAccessibility: AccessibilityPermission.openSettings()
         case .openSettings: dismiss(); onOpenSettings?()
         case .aiDictionary: onRunAIDictionary?()
+        case .compareWords: onCompareWords?()
+        case .findWordings: onFindWordings?()
+        case .openScreenRecording: dismiss(); ScreenTextCapture.openSettings()
         case .none: break
         }
     }
@@ -698,6 +684,10 @@ struct ResultCard: View {
                         DispatchQueue.main.async { proxy.scrollTo("aiSection", anchor: .top) }
                     }
                 }
+                .onChange(of: model.comparisonState) {
+                    guard model.comparisonState != .none else { return }
+                    DispatchQueue.main.async { proxy.scrollTo("comparison", anchor: .top) }
+                }
             }
             // provenance + spinner always visible
             ResultCardFooter(model: model, onAction: onAction, onResultEvent: onResultEvent)
@@ -755,13 +745,21 @@ struct ResultCardContent: View {
         let tokenisedTranslation = tokenised.flatMap { $0.side == .translation ? tokens($0) : nil }
         VStack(alignment: .leading, spacing: 8) {
             if model.isWordCard {
-                WordPhraseCard(model: model)
+                WordPhraseCard(model: model, onResultEvent: onResultEvent)
             } else {
                 if let tokenised, tokenised.side == .source {
                     tokens(tokenised)
                 }
                 if model.structured, let analysis = model.analysis {
                     SentenceCard(analysis: analysis, translation: tokenisedTranslation)
+                    if !analysis.alternatives.isEmpty, let cardID = model.context?.cardID {
+                        Divider()
+                        WordingList(
+                            wordings: analysis.alternatives,
+                            copied: model.copyConfirmed ? model.copiedWording : nil,
+                            onCopy: { onResultEvent(.copyWording(cardID: cardID, text: $0)) }
+                        )
+                    }
                 } else {
                     plainBody(translation: tokenisedTranslation)
                 }
@@ -828,6 +826,9 @@ struct ResultCardFooter: View {
         case .openAccessibility: return String(localized: "Open Accessibility Settings")
         case .openSettings: return String(localized: "Open Settings")
         case .aiDictionary: return String(localized: "Explain with AI")
+        case .compareWords: return String(localized: "Compare Words")
+        case .findWordings: return String(localized: "Other Wordings")
+        case .openScreenRecording: return String(localized: "Open Settings")
         case .none: return nil
         }
     }
@@ -838,6 +839,8 @@ struct ResultCardFooter: View {
               speech.canSpeak(language: request.language) else { return nil }
         return request
     }
+
+    private var confirmsCopy: Bool { model.copyConfirmed && model.copiedWording == nil }
 
     private var hasResultActions: Bool {
         model.context != nil && (
@@ -898,12 +901,12 @@ struct ResultCardFooter: View {
                     Button {
                         onResultEvent(.copy(cardID: context.cardID))
                     } label: {
-                        Image(systemName: model.copyConfirmed ? "checkmark" : "doc.on.doc")
+                        Image(systemName: confirmsCopy ? "checkmark" : "doc.on.doc")
                             .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(model.copyConfirmed ? Color.accentColor : .secondary)
+                    .foregroundStyle(confirmsCopy ? Color.accentColor : .secondary)
                     .help(String(localized: "Copy Result"))
                     .accessibilityLabel(String(localized: "Copy Result"))
                 }
@@ -1001,6 +1004,7 @@ struct DictionaryCard: View {
 // AI bilingual section below (loading→result/fail). The top section is NEVER replaced by AI.
 struct WordPhraseCard: View {
     let model: PanelModel
+    let onResultEvent: (ResultCardEvent) -> Void
 
     var body: some View {
         let hasTopSection = model.systemEntry != nil || model.quickTranslation != nil
@@ -1055,6 +1059,44 @@ struct WordPhraseCard: View {
                 }
                 .id("aiSection")   // scroll anchor — the appended AI result must be brought into view
             }
+            if model.comparisonState != .none {
+                Divider()
+                comparison.id("comparison")
+            }
+        }
+    }
+}
+
+private extension WordPhraseCard {
+    @ViewBuilder var comparison: some View {
+        switch model.comparisonState {
+        case .loading:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                if !model.compact {
+                    Text("Comparing words…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        case .failed:
+            Text(model.comparisonNote).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .done:
+            if let comparison = model.comparison, let cardID = model.context?.cardID {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !model.compact {
+                        Text("Which word to use\(model.comparisonProvenance)").font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    ForEach(Array(comparison.notes.filter { !$0.isEmpty }.enumerated()), id: \.offset) { _, note in
+                        Text(note).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    WordingList(
+                        wordings: comparison.alternatives,
+                        copied: model.copyConfirmed ? model.copiedWording : nil,
+                        onCopy: { onResultEvent(.copyWording(cardID: cardID, text: $0)) }
+                    )
+                }
+            }
+        case .none: EmptyView()
         }
     }
 }
@@ -1191,6 +1233,47 @@ struct SentenceCard: View {
                 }
                 .opacity(0.7)
                 .padding(.top, 2)
+            }
+        }
+    }
+}
+
+/// Other ways to say the sentence, each with its tone, when to use it and its own copy button.
+struct WordingList: View {
+    let wordings: [Wording]
+    let copied: String?
+    let onCopy: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(wordings.enumerated()), id: \.offset) { _, wording in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(wording.text).font(.body).fixedSize(horizontal: false, vertical: true)
+                        let detail = keyValue(wording.register, wording.usage)
+                        if !detail.isEmpty {
+                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !wording.example.isEmpty {
+                            Text(wording.example).font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        onCopy(wording.text)
+                    } label: {
+                        Image(systemName: copied == wording.text ? "checkmark" : "doc.on.doc")
+                            .font(.callout)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(copied == wording.text ? Color.accentColor : .secondary)
+                    .help(String(localized: "Copy This Wording"))
+                    .accessibilityLabel(String(localized: "Copy This Wording"))
+                }
             }
         }
     }

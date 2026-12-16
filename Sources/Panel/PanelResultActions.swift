@@ -11,6 +11,11 @@ struct PanelRequestContext: Equatable, Sendable {
     /// (`sourceLanguage` is "auto"). It only chooses the voice for the source text; routing, vocabulary
     /// and subtitles keep "auto".
     var likelySourceLanguage: String? = nil
+    /// Typed in the reader's own language in the look-up window: the model offers several ways to say it
+    /// instead of analysing its grammar.
+    var asksForWordings = false
+    /// A word or phrase of the reader's own language: the card offers to compare its translations.
+    var offersComparison = false
 }
 
 struct PanelResultPayload: Equatable, Sendable {
@@ -21,6 +26,8 @@ struct PanelResultPayload: Equatable, Sendable {
 
 enum ResultCardEvent: Equatable, Sendable {
     case copy(cardID: UUID)
+    /// One of the offered wordings, rather than the card's main result.
+    case copyWording(cardID: UUID, text: String)
     case setSaved(cardID: UUID, saved: Bool)
     /// A speaker button: stop the request if it is speaking, otherwise speak it.
     case toggleSpeech(CardSpeechRequest)
@@ -179,8 +186,10 @@ enum PanelResultActionPerformer {
         guard event.cardID == currentCardID else { return .ignored }
 
         switch event {
-        case .copy:
-            guard let text = currentCopyText else { return .ignored }
+        case .copy, .copyWording:
+            var copyText = currentCopyText
+            if case let .copyWording(_, wording) = event { copyText = wording }
+            guard let text = copyText else { return .ignored }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw PanelResultActionError.copyFailed
             }
@@ -277,7 +286,7 @@ struct PasteboardSnapshot {
 extension ResultCardEvent {
     var cardID: UUID {
         switch self {
-        case let .copy(cardID), let .setSaved(cardID, _), let .openDictionary(cardID), let .toggleSource(cardID):
+        case let .copy(cardID), let .copyWording(cardID, _), let .setSaved(cardID, _), let .openDictionary(cardID), let .toggleSource(cardID):
             return cardID
         case let .toggleSpeech(request):
             return request.id.cardID

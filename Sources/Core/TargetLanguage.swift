@@ -58,6 +58,17 @@ enum TargetLanguage {
         return first.hasPrefix("en") ? "zh-Hans" : "en"
     }
 
+    /// Which of the two languages is the reader's own and which the one they are learning. Usually the first
+    /// is their own, but someone who reads mostly English may put it first although their own language is
+    /// Chinese; the system's language list tells the two apart (see `defaultFirst`).
+    static func ownAndOther(
+        first: String, second: String, preferred: [String] = Locale.preferredLanguages
+    ) -> (own: String, other: String) {
+        func code(_ language: String) -> String? { Locale.Language(identifier: language).languageCode?.identifier }
+        let native = code(defaultFirst(preferred: preferred))
+        return code(first) != native && code(second) == native ? (second, first) : (first, second)
+    }
+
     /// Translation target: the first language, unless the text already IS the first language → second.
     /// A Chinese `source` is expected to carry the evidence-based script from `normalisedSource`.
     static func resolve(source: Locale.Language) -> Locale.Language {

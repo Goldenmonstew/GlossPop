@@ -11,6 +11,7 @@ import Sparkle
 
 struct AppLaunchMode: Equatable {
     private static let demoWordFlag = "--demo-word"
+    private static let demoLookUpFlag = "--demo-look-up"
     private static let demoTranslationFlag = "--demo-translate"
     private static let demoTranslationReportFlag = "--demo-translate-report"
     private static let demoLocalModelFlag = "--demo-local-model"
@@ -23,6 +24,7 @@ struct AppLaunchMode: Equatable {
         "--demo-card",
         "--demo-sentence",
         demoWordFlag,
+        demoLookUpFlag,
         demoTranslationFlag,
         demoTranslationReportFlag,
         demoLocalModelFlag,
@@ -38,6 +40,7 @@ struct AppLaunchMode: Equatable {
 
     let isDemo: Bool
     let demoWord: String?
+    let demoLookUp: String?
     let demoTranslation: String?
     let demoTranslationReportDirectory: String?
     let demoLocalModelPath: String?
@@ -66,6 +69,7 @@ struct AppLaunchMode: Equatable {
         isDemo = measuresTokenLayout || speechSelfTestDirectory != nil || settingsDemo != nil
             || arguments.contains { Self.demoEntryFlags.contains($0) }
         demoWord = Self.demoWordArgument(in: arguments)
+        demoLookUp = Self.value(after: Self.demoLookUpFlag, in: arguments)
         let translation = Self.value(after: Self.demoTranslationFlag, in: arguments)
         let report = Self.value(after: Self.demoTranslationReportFlag, in: arguments).flatMap { directory in
             directory.hasPrefix("-") ? nil : directory
@@ -139,7 +143,7 @@ struct AppLaunchMode: Equatable {
     }
 
     func sentenceTranslationPlan(saved: SentenceTranslationMode) -> SentenceTranslationPolicy.Plan {
-        if demoTranslation != nil { return .instantOnly }
+        if demoTranslation != nil || demoLookUp != nil { return .instantOnly }
         return SentenceTranslationPolicy.plan(mode: isDemo ? .modelOnly : saved)
     }
 
@@ -215,11 +219,11 @@ private final class DemoStripesView: NSView {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    static var hotKeyDisplay: String { HotKeyConfig.displayString }
+    static var hotKeyDisplay: String { HotKeyBinding.translateSelection.displayString }
 
     private var statusItem: NSStatusItem?
     private var sourceAppBeforeMenu: NSRunningApplication?   // last non-self frontmost app, for menu-triggered capture
-    private var hotKey: HotKey?
+    private var hotKeys: [HotKeyAction: HotKey] = [:]
     // Created on first use, so an XCTest host never builds a synthesiser.
     private var speechController: SpeechController<CardSpeechID>?
     private var speech: SpeechController<CardSpeechID> {
@@ -260,6 +264,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if launchMode.isDemo { controller.model.accentDisplay = { .both } }
         return controller
     }()
+    private lazy var lookUp: LookUpPanelController = {
+        let controller = LookUpPanelController()
+        controller.onSubmit = { [weak self] in self?.lookUp(query: $0) }
+        controller.onClose = { [weak self] in self?.panel.dismiss() }
+        controller.onMove = { [weak self] in self?.panel.followAnchor() }
+        controller.onEdit = { [weak self] in
+            guard let self, self.panel.anchorWindow != nil else { return }
+            self.panel.anchorWindow = nil   // the card goes, the window stays
+            self.panel.dismiss()
+        }
+        controller.recents = { [weak self] in
+            LookUpSuggestions.recents(typed: self?.typedQueries ?? [], history: HistoryStore.all().map(\.source))
+        }
+        controller.languages = {
+            LookUpSuggestions.spellingLanguages(first: TargetLanguage.firstLanguage, second: TargetLanguage.secondLanguage)
+        }
+        return controller
+    }()
     private var speechSelfTest: SpeechSelfTest?
     private var pronunciationLookup: Task<Void, Never>?
     private var lastAutoPlayedCardID: UUID?
@@ -292,13 +314,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var updaterController = SPUStandardUpdaterController(startingUpdater: false,
                                                                       updaterDelegate: nil, userDriverDelegate: updateReminder)
     private var currentTranslation: Task<Void, Never>?
+    /// Runs beside `currentTranslation`, which may still be fetching the AI dictionary entry.
+    private var comparison: Task<Void, Never>?
     private var requestSeq = 0
     /// The lookup behind the offline-miss card's "Explain with AI" button; `likely` is the card's
     /// `likelySourceLanguage`, so the rebuilt card reads an undetected source in the same voice.
     private var pendingAIWord: (source: String, kind: InputKind, src: String, tgt: String, likely: String?)?
     let state = AppState()
 
-    private var hotKeyOK = false
+    private var hotKeyOK: Bool { hotKeys[.translateSelection] != nil }
 
     init(launchMode: AppLaunchMode) {
         self.launchMode = launchMode
@@ -413,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         LoginItem.reconcileAtLaunch()          // re-register a login item the OS dropped (upgrade reset) + migrate intent
         // No bare TCC dialog at launch — the prompt fires on FIRST USE from handleHotKey,
         // where our card explains WHY alongside the system dialog.
-        registerHotKey()   // before the menu so it can reflect registration failure
+        registerHotKeys()   // before the menu so it can reflect registration failure
         setUpMenuBar()
         // Track the app the user is actually working in, so "Translate Selection" from our menu reads ITS
         // selection — opening the status menu steals focus, which otherwise breaks AX + the copy fallback.
@@ -496,16 +520,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func configurePanelCallbacks() {
-        panel.onDismiss = { [weak self] in self?.cancelCurrentTranslation() }
+        panel.onDismiss = { [weak self] in
+            guard let self else { return }
+            self.cancelCurrentTranslation()
+            // The card and the look-up window it hangs from close together, whichever goes first.
+            guard self.panel.anchorWindow != nil else { return }
+            self.panel.anchorWindow = nil
+            self.lookUp.close()
+        }
         panel.onResultEvent = { [weak self] in self?.handleResultEvent($0) }
         guard speechSelfTest == nil else { return }
         panel.onRunAIDictionary = { [weak self] in self?.runAIDictionaryButton() }
+        panel.onCompareWords = { [weak self] in self?.compareWords() }
+        panel.onFindWordings = { [weak self] in self?.findWordings() }
     }
 
     private func presentRequestedDemos() {
         if CommandLine.arguments.contains("--demo-card") { presentDemoCard() }   // dev/verify aid: silent screenshots
         if CommandLine.arguments.contains("--demo-sentence") { presentDemoSentence() } // dev/verify aid: the sentence card
         if let word = launchMode.demoWord { presentDemoWord(word) }
+        if let query = launchMode.demoLookUp {   // dev/verify aid: the window and its card, without the keyboard
+            lookUp.model.text = query
+            lookUp.show(takesKeyboard: false)
+            lookUp.submit()
+        }
         if let demo = launchMode.settingsDemo {
             settingsController.show(demo: demo)
         }
@@ -785,19 +823,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Capture flow
 
-    private func registerHotKey() {
-        // User-configurable chord (default ⌃⌘T). NOTE: ⌃⌘D is macOS "Look Up in Dictionary" — avoided.
-        hotKey = HotKey(keyCode: HotKeyConfig.keyCode,
-                        modifiers: HotKeyConfig.modifiers) { [weak self] in
-            self?.handleHotKey()
+    /// User-configurable chords (defaults ⌃⌘T, ⌃⌘L and ⌃⌘X). NOTE: ⌃⌘D is macOS "Look Up in Dictionary" — avoided.
+    private func registerHotKeys() {
+        for action in HotKeyAction.allCases where hotKeys[action] == nil {
+            let binding = HotKeyBinding(action: action)
+            hotKeys[action] = makeHotKey(action, keyCode: binding.keyCode, modifiers: binding.modifiers)
         }
-        hotKeyOK = (hotKey != nil)
     }
 
-    // While the Settings recorder is open, drop the global hotkey so the bound chord doesn't fire a
-    // translation over Settings (and so the recorder actually sees that chord).
-    func suspendHotKey() { hotKey = nil }
-    func resumeHotKey() { registerHotKey() }
+    private func makeHotKey(_ action: HotKeyAction, keyCode: UInt32, modifiers: UInt32) -> HotKey? {
+        HotKey(action: action, keyCode: keyCode, modifiers: modifiers) { [weak self] in
+            switch action {
+            case .translateSelection: self?.handleHotKey()
+            case .lookUp: self?.toggleLookUp()
+            case .readScreen: self?.readScreen()
+            }
+        }
+    }
+
+    // While the Settings recorder is open, drop the global hotkeys so a bound chord doesn't fire over
+    // Settings (and so the recorder actually sees that chord).
+    func suspendHotKeys() { hotKeys = [:] }
+    func resumeHotKeys() { registerHotKeys() }
 
     /// Settings toggled 简洁浮窗 → re-render an already-open panel immediately.
     func applyPanelCompact() {
@@ -805,23 +852,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if panel.isVisible { panel.refresh() }
     }
 
-    /// Atomically switch to a new chord. Commits to HotKeyConfig ONLY if registration succeeds; otherwise
-    /// restores the previous chord (so a rejected chord can't leave the app with no hotkey).
-    func applyHotKey(_ candidate: KeyChord.Candidate) -> Bool {
-        hotKey = nil // deinit unregisters the old (Carbon EventHotKeyID id:1 can't be double-registered)
-        if let new = HotKey(keyCode: candidate.keyCode, modifiers: candidate.modifiers, onKeyDown: { [weak self] in
-            self?.handleHotKey()
-        }) {
-            hotKey = new
-            hotKeyOK = true
-            HotKeyConfig.keyCode = candidate.keyCode
-            HotKeyConfig.modifiers = candidate.modifiers
-            HotKeyConfig.displayKey = candidate.displayKey
-            return true
+    /// Atomically switch one action to a new chord. Saves it ONLY if registration succeeds; otherwise
+    /// restores the previous chord (so a rejected chord can't leave the action with no hotkey). Called with
+    /// the hotkeys suspended, so a chord of another action is refused here rather than by the system.
+    func applyHotKey(_ candidate: KeyChord.Candidate, for action: HotKeyAction) -> Bool {
+        defer { registerHotKeys() }
+        guard !HotKeyAction.allCases.contains(where: { $0 != action && HotKeyBinding(action: $0).matches(candidate) })
+        else { return false }
+        hotKeys[action] = nil
+        guard let new = makeHotKey(action, keyCode: candidate.keyCode, modifiers: candidate.modifiers) else {
+            return false
         }
-        registerHotKey()                 // re-register the still-saved previous config
-        hotKeyOK = (hotKey != nil)
-        return false
+        hotKeys[action] = new
+        HotKeyBinding(action: action).save(candidate)
+        return true
     }
 
     private var lastHotKeyFire = Date.distantPast
@@ -845,14 +889,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func selectionContext(for source: String, classified: ClassifiedInput) -> PanelRequestContext {
         let target = TargetLanguage.displayCode(TargetLanguage.resolve(source: classified.source))
         // Source detection is unreliable for short words, so use "auto" when uncertain.
+        let kind = launchMode.selectionKind(classifiedAs: classified.kind)
         return PanelRequestContext(
             cardID: UUID(),
             source: source,
-            kind: launchMode.selectionKind(classifiedAs: classified.kind),
+            kind: kind,
             sourceLanguage: classified.confident ? classified.sourceCode : "auto",
             targetLanguage: target,
-            likelySourceLanguage: classified.unconfidentGuess
+            likelySourceLanguage: classified.unconfidentGuess,
+            offersComparison: kind != .sentence && isOwnLanguage(classified.source)
         )
+    }
+
+    private static var ownAndOtherLanguage: (own: String, other: String) {
+        TargetLanguage.ownAndOther(first: TargetLanguage.firstLanguage, second: TargetLanguage.secondLanguage)
+    }
+
+    private func isOwnLanguage(_ source: Locale.Language) -> Bool {
+        let languages = Self.ownAndOtherLanguage
+        return LookUpPolicy.isOwnLanguage(source, first: languages.own, second: languages.other)
     }
 
     private func handleHotKey() {
@@ -864,15 +919,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ) else { return }
         lastHotKeyFire = now
         captureInProgress = true
-        // Cancel + invalidate any prior request first (covers Esc / failure / new-request races).
-        cancelCurrentTranslation()
-        let id = requestSeq
-        pendingAutoReadGeneration = nil
-        wordLookup?.cancel()
-        wordLookup = nil
-        pronunciationLookup?.cancel()
-        pronunciationLookup = nil
-        panel.model.stopCardSpeech()
+        lookUp.close()   // it holds the keyboard, and this card belongs at the pointer
+        let id = beginRequest()
         let start = ContinuousClock().now
         let capture = TextCapture.capture()
         captureInProgress = false
@@ -880,27 +928,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch capture {
         case .text(let selection, _):
             let classified = classifySelection(selection)
-            let context = selectionContext(for: selection, classified: classified)
-            panel.model.beginCard(context: context)
-
-            currentTranslation = Task { [weak self] in
-                guard let self else { return }
-                guard !Task.isCancelled, id == self.requestSeq else { return }
-                if context.kind == .sentence {
-                    let plan = self.launchMode.sentenceTranslationPlan(saved: SentenceTranslationConfig.mode)
-                    _ = await self.runSentenceRequest(
-                        id: id, context: context, recognisedSource: classified.confident ? classified.source : nil,
-                        plan: plan, startedAt: start
-                    )
-                } else {
-                    // Word / phrase → mode-driven: system dictionary and/or AI bilingual dictionary.
-                    await self.runWordPhrase(
-                        id: id, context: context,
-                        recognisedSource: classified.confident ? classified.source : nil,
-                        startedAt: start
-                    )
-                }
-            }
+            translate(
+                selectionContext(for: selection, classified: classified), classified: classified, id: id, startedAt: start
+            )
         case .accessibilityDenied:
             AccessibilityPermission.promptIfNeeded()   // system dialog only ever shows once; card persists
             present(instant: String(localized: "GlossPop needs Accessibility permission to read your selection."),
@@ -915,6 +945,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         ? String(localized: "Select some text, then press \(Self.hotKeyDisplay)")
                         : String(localized: "This app doesn't expose its selection — turn on the copy fallback in Settings"))
         }
+    }
+
+    /// Cancels and invalidates any prior request (covers Esc / failure / new-request races) and returns
+    /// the new request's ID.
+    private func beginRequest() -> Int {
+        cancelCurrentTranslation()
+        pendingAutoReadGeneration = nil
+        wordLookup?.cancel()
+        wordLookup = nil
+        pronunciationLookup?.cancel()
+        pronunciationLookup = nil
+        panel.model.stopCardSpeech()
+        return requestSeq
+    }
+
+    private func translate(
+        _ context: PanelRequestContext, classified: ClassifiedInput, id: Int, startedAt start: ContinuousClock.Instant
+    ) {
+        panel.model.beginCard(context: context)
+        currentTranslation = Task { [weak self] in
+            guard let self else { return }
+            guard !Task.isCancelled, id == self.requestSeq else { return }
+            if context.kind == .sentence {
+                let plan = self.launchMode.sentenceTranslationPlan(saved: SentenceTranslationConfig.mode)
+                _ = await self.runSentenceRequest(
+                    id: id, context: context, recognisedSource: classified.confident ? classified.source : nil,
+                    plan: plan, startedAt: start
+                )
+            } else {
+                // Word / phrase → mode-driven: system dictionary and/or AI bilingual dictionary.
+                await self.runWordPhrase(
+                    id: id, context: context,
+                    recognisedSource: classified.confident ? classified.source : nil,
+                    startedAt: start
+                )
+            }
+        }
+    }
+
+    // MARK: - Look-up window
+
+    private var lastLookUpToggle = Date.distantPast
+    /// Typed look-ups since launch, newest first. Kept in memory only; the saved history is opt-in.
+    private var typedQueries: [String] = []
+
+    private func toggleLookUp() {
+        // The status menu shows the chord too, so one press can arrive twice (see handleHotKey).
+        let now = Date()
+        guard TranslationFlowPolicy.shouldCapture(
+            isCaptureInProgress: captureInProgress, timeSinceLastHotKey: now.timeIntervalSince(lastLookUpToggle)
+        ) else { return }
+        lastLookUpToggle = now
+        if !lookUp.isVisible, panel.isVisible { panel.dismiss() }   // a card at the pointer makes way
+        lookUp.toggle()
+    }
+
+    private var readingScreen = false
+
+    /// Reads the text in an area of the screen and looks it up in the look-up window, where a misread
+    /// letter can be corrected.
+    private func readScreen() {
+        guard !readingScreen else { return }
+        readingScreen = true
+        lookUp.close()   // neither window should cover what is about to be captured
+        panel.dismiss()
+        Task { [weak self] in
+            defer { self?.readingScreen = false }
+            do {
+                guard let image = try await ScreenTextCapture.selectArea() else { return }
+                let text = try await ScreenTextRecogniser.text(
+                    in: image, languages: [TargetLanguage.firstLanguage, TargetLanguage.secondLanguage]
+                )
+                guard let self else { return }
+                guard let query = LookUpPolicy.query(text) else {
+                    self.present(instant: String(localized: "No text found in the screenshot."),
+                                 subtitle: String(localized: "Try a larger area or zoom in first"))
+                    return
+                }
+                self.lookUp.show()
+                self.lookUp.lookUp(query)
+            } catch ScreenTextCapture.Failure.permissionMissing {
+                self?.present(
+                    instant: String(localized: "GlossPop needs Screen Recording permission to read text from the screen."),
+                    subtitle: String(localized: "Allow GlossPop, then quit and reopen it"), action: .openScreenRecording
+                )
+            } catch {
+                self?.present(instant: String(localized: "The screenshot couldn't be read."), subtitle: error.localizedDescription)
+            }
+        }
+    }
+
+    private func lookUp(query: String) {
+        typedQueries = Array(([query] + typedQueries.filter { $0 != query }).prefix(20))
+        let id = beginRequest()
+        let start = ContinuousClock().now
+        let classified = classifySelection(query)
+        let selected = selectionContext(for: query, classified: classified)
+        let route = LookUpPolicy.route(
+            kind: selected.kind, text: query, isOwnLanguage: isOwnLanguage(classified.source),
+            isInSystemDictionary: { SystemDictionary.lookup(query) != nil }
+        )
+        let context = PanelRequestContext(
+            cardID: selected.cardID, source: query, kind: route.kind,
+            sourceLanguage: selected.sourceLanguage, targetLanguage: selected.targetLanguage,
+            likelySourceLanguage: selected.likelySourceLanguage, asksForWordings: route.asksForWordings,
+            offersComparison: selected.offersComparison && route.kind != .sentence
+        )
+        panel.anchorWindow = lookUp.window
+        translate(context, classified: classified, id: id, startedAt: start)
     }
 
     /// Show a single-line card (messages / prompts). `keepsContext` keeps the card's selection, so a
@@ -1091,7 +1230,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             case .copied:
                 let cardID = event.cardID
-                let feedbackGeneration = panel.model.applyResultActionOutcome(outcome)
+                var wording: String?
+                if case let .copyWording(_, text) = event { wording = text }
+                let feedbackGeneration = panel.model.applyResultActionOutcome(outcome, wording: wording)
                 panel.refresh()
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(1.2))
@@ -1111,7 +1252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let message: String
             let kind: ResultActionErrorKind
             switch event {
-            case .copy:
+            case .copy, .copyWording:
                 message = String(localized: "Couldn't copy the result.")
                 kind = .copy
             case .setSaved:
@@ -1235,6 +1376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.model.subtitle = runsAI ? String(localized: "System dictionary · offline · querying the AI dictionary…") : sysSubtitle
             panel.model.aiState = runsAI ? .loading : .none
             publishWordResultActions(enrichSavedEntry: true)
+            offerComparison()
             panel.present()
             startPronunciationLookup()
             if !launchMode.isDemo {
@@ -1498,6 +1640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     ?? String(localized: "AI dictionary\(engine.provenance)")
                 panel.model.essentialSubtitle = false
                 publishWordResultActions(enrichSavedEntry: true)
+                offerComparison()
                 panel.refresh()
                 if !hasSystem {   // the system hit already recorded this lookup — don't double-record
                     let summary = aiSummary(entry, source: source) ?? source
@@ -1557,6 +1700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard launchMode.allowsAIWordLookup, panel.model.action == .aiDictionary,
               let (source, kind, src, tgt, likely) = pendingAIWord else { return }
         pendingAIWord = nil
+        let offersComparison = panel.model.context?.offersComparison ?? false
         cancelCurrentTranslation()
         let id = requestSeq
         panel.model.beginCard(
@@ -1566,7 +1710,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 kind: kind,
                 sourceLanguage: src,
                 targetLanguage: tgt,
-                likelySourceLanguage: likely
+                likelySourceLanguage: likely,
+                offersComparison: offersComparison
             )
         )
         panel.model.aiState = .loading
@@ -1583,6 +1728,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await self.settleAIDictionaryWithoutQuick(
                 outcome, id: id, source: source, src: src, tgt: tgt
             )
+        }
+    }
+
+    /// Puts "Compare Words" on the card of a word in the reader's own language. Only its button sends the
+    /// word, whatever the dictionary mode, so it needs a ready model but no change of mode.
+    private func offerComparison() {
+        guard launchMode.allowsAIWordLookup, panel.model.context?.offersComparison == true,
+              panel.model.comparisonState == .none, panel.model.action == .none, BYOKConfig.isReady else { return }
+        panel.model.action = .compareWords
+    }
+
+    private static func wordings(
+        _ kind: InputKind, of source: String, in target: String, explainedIn reader: String,
+        engine: any StructuredRefineEngine
+    ) async -> Result<StructuredResult, any Error> {
+        do {
+            return .success(try await TranslationFlowPolicy.withTimeLimit(
+                TranslationFlowPolicy.aiDictionaryTimeout,
+                timeoutError: TranslationFlowPolicy.AIDictionaryTimeoutError(
+                    seconds: TranslationFlowPolicy.aiDictionaryTimeoutSeconds
+                )
+            ) {
+                try await engine.structured(kind: kind, source: source, firstLanguage: target, secondLanguage: reader)
+            })
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Adds other wordings below a sentence that was translated on this Mac only.
+    private func findWordings() {
+        let model = panel.model
+        guard let context = model.context, let translation = model.finishedTranslation,
+              let engine = structuredRefiner() else { return }
+        let id = requestSeq
+        let subtitle = model.subtitle
+        model.action = .none
+        model.refining = true
+        panel.refresh()
+        let own = Self.ownAndOtherLanguage.own
+        comparison?.cancel()
+        comparison = Task { [weak self] in
+            let result = await Self.wordings(
+                .expression, of: context.source, in: context.targetLanguage, explainedIn: own, engine: engine
+            )
+            guard let self, !Task.isCancelled, id == self.requestSeq else { return }
+            model.refining = false
+            switch result {
+            case .success(.sentence(var analysis)):
+                analysis.refinedTranslation = translation
+                analysis.alternatives = LookUpPolicy.wordings(analysis.alternatives, besides: translation)
+                model.analysis = analysis
+                model.structured = true
+                model.subtitle = "\(subtitle) + \(engine.label)\(engine.provenance)"
+            case .success, .failure:
+                model.subtitle = subtitle + String(localized: " · other wordings failed")
+                if case .failure(let error) = result {
+                    model.subtitle += " · " + TransportErrorDescription.message(for: error)
+                }
+                model.essentialSubtitle = true
+                model.action = .findWordings   // offer another try
+            }
+            self.panel.refresh()
+        }
+    }
+
+    private func compareWords() {
+        guard let context = panel.model.context, context.offersComparison,
+              let engine = structuredRefiner() else { return }
+        let id = requestSeq
+        panel.model.action = .none
+        panel.model.comparisonState = .loading
+        panel.refresh()
+        let own = Self.ownAndOtherLanguage.own
+        comparison?.cancel()
+        comparison = Task { [weak self] in
+            let result = await Self.wordings(
+                .comparison, of: context.source, in: context.targetLanguage, explainedIn: own, engine: engine
+            )
+            guard let self, !Task.isCancelled, id == self.requestSeq else { return }
+            let model = self.panel.model
+            switch result {
+            case .success(.sentence(let comparison)) where !comparison.alternatives.isEmpty:
+                model.comparison = comparison
+                model.comparisonProvenance = engine.provenance
+                model.comparisonState = .done
+            case .success:
+                model.comparisonNote = String(localized: "Comparison: no result")
+                model.comparisonState = .failed
+                model.action = .compareWords   // offer another try
+            case .failure(let error):
+                let reason = TransportErrorDescription.message(for: error)
+                model.comparisonNote = String(localized: "Comparison failed\(engine.provenance) · \(reason)")
+                model.comparisonState = .failed
+                model.action = .compareWords
+            }
+            self.panel.refresh()
         }
     }
 
@@ -1840,8 +2082,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let source = context.source
         let src = context.sourceLanguage
         let tgt = context.targetLanguage
-        if BYOKConfig.sentenceAnalysisEnabled, let engine = structuredRefiner() {
-            await runSentence(id: id, source: source, src: src, tgt: tgt, engine: engine, instantStage: instantStage)
+        if context.asksForWordings || BYOKConfig.sentenceAnalysisEnabled, let engine = structuredRefiner() {
+            await runSentence(id: id, source: source, src: src, tgt: tgt, engine: engine,
+                              asksForWordings: context.asksForWordings, instantStage: instantStage)
             return
         }
         let refiner = await activeRefiner()
@@ -1945,6 +2188,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.essentialSubtitle = subtitle.isEssential
         appendTruncationNote(source: context.source)
         publishPlainResultActions(translation.text, allowsVocabulary: false)
+        // Offline-only translation never sends the sentence by itself; the button does, when clicked.
+        if context.asksForWordings, stage.plan == .instantOnly, !launchMode.isDemo, BYOKConfig.isReady {
+            model.action = .findWordings
+        }
         panel.refresh()
         autoReadSentenceIfEligible()
         if !launchMode.isDemo {
@@ -2016,7 +2263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Sentence = PROGRESSIVE: stream the translation first (instant feel), THEN append the syntax analysis,
     /// so the user isn't staring at a spinner while one big combined call completes.
     private func runSentence(id: Int, source: String, src: String, tgt: String, engine: StructuredRefineEngine,
-                             instantStage: SentenceInstantStage? = nil) async {
+                             asksForWordings: Bool = false, instantStage: SentenceInstantStage? = nil) async {
         guard !Task.isCancelled, id == requestSeq else { return }
         let translatingSubtitle = String(localized: "\(src) → \(tgt) · \(engine.label) translating…")
         beginModelTranslation(subtitle: translatingSubtitle, instantStage: instantStage)
@@ -2024,7 +2271,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // so it needn't wait for the stream to finish. The full card lands at max(translation, analysis)
         // instead of their sum. If the translation fails below, the early return cancels this child task.
         async let analysisResult = engine.structured(
-            kind: .sentence, source: source, firstLanguage: tgt, secondLanguage: TargetLanguage.firstLanguage)
+            kind: asksForWordings ? .expression : .sentence, source: source,
+            firstLanguage: tgt,
+            secondLanguage: asksForWordings ? Self.ownAndOtherLanguage.own : TargetLanguage.firstLanguage)
         // Stage 1 — streamed translation; retry once on an empty 200 (transient, mirrors runPrimary).
         var translation = ""
         for _ in 0..<2 {
@@ -2070,7 +2319,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         publishHeldModelTranslation(translation, translatingSubtitle: translatingSubtitle, instantStage: instantStage)
         panel.model.finishedTranslation = translation
         // Stage 2 — syntax analysis appended (translation stays on screen).
-        panel.model.subtitle = String(localized: "\(src) → \(tgt) · \(engine.label) analysing…")
+        panel.model.subtitle = asksForWordings
+            ? String(localized: "\(src) → \(tgt) · \(engine.label) finding other wordings…")
+            : String(localized: "\(src) → \(tgt) · \(engine.label) analysing…")
         panel.refresh()
         autoReadSentenceIfEligible()
         var analysisFailed = false
@@ -2082,6 +2333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !Task.isCancelled, id == requestSeq else { return }
             if case .sentence(var analysis) = result {
                 analysis.refinedTranslation = translation   // keep the stage-1 translation stable (no flicker)
+                analysis.alternatives = LookUpPolicy.wordings(analysis.alternatives, besides: translation)
                 if InputClassifier.isMultiSentence(source) {
                     // A paragraph has no single S/V/O — drop it, keep the grammar points + notes.
                     analysis.syntax.subject = ""; analysis.syntax.predicate = ""; analysis.syntax.objects = []
@@ -2095,7 +2347,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         panel.model.refining = false
         // Translation succeeded either way; be honest when only the syntax analysis failed.
-        panel.model.subtitle = "\(src) → \(tgt) · \(engine.label)\(engine.provenance)" + (analysisFailed ? String(localized: " · analysis failed") : "")
+        panel.model.subtitle = "\(src) → \(tgt) · \(engine.label)\(engine.provenance)" + (
+            !analysisFailed ? "" : asksForWordings
+                ? String(localized: " · other wordings failed") : String(localized: " · analysis failed")
+        )
         panel.model.essentialSubtitle = analysisFailed   // partial failure stays visible in 简洁浮窗
         publishCompletedTranslation(translation, source: source, allowsVocabulary: false, instantStage: instantStage)
     }
@@ -2463,6 +2718,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancelCurrentTranslation() {
         currentTranslation?.cancel()
         currentTranslation = nil
+        comparison?.cancel()
+        comparison = nil
         pendingAIWord = nil
         requestSeq &+= 1   // invalidate any in-flight result so a late snapshot can't render
         panel.model.invalidateResultActions()
@@ -2472,6 +2729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func openVocabulary() { vocabularyController.show() }
 
     func userWindowDidOpen(_ owner: AnyObject) {
+        lookUp.close()
         activeUserWindows.insert(ObjectIdentifier(owner))
         NSApp.setActivationPolicy(.regular)
     }
@@ -2578,14 +2836,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Right-aligned shortcut like every system menu (the debounce in handleHotKey guards the
         // historical double-fire). Single printable keys only — special keys keep the title form.
         if hotKeyOK, let keyEquivalent = KeyChord.menuKeyEquivalent(
-            keyCode: HotKeyConfig.keyCode, displayKey: HotKeyConfig.displayKey) {
+            keyCode: HotKeyBinding.translateSelection.keyCode,
+            displayKey: HotKeyBinding.translateSelection.displayKey) {
             capture.keyEquivalent = keyEquivalent
-            capture.keyEquivalentModifierMask = Self.cocoaModifiers(fromCarbon: HotKeyConfig.modifiers)
+            capture.keyEquivalentModifierMask = Self.cocoaModifiers(fromCarbon: HotKeyBinding.translateSelection.modifiers)
         } else if hotKeyOK {
             capture.title = String(localized: "Translate Selection (\(chord))")
         }
         capture.target = self
         menu.addItem(capture)
+        menu.addItem(makeMenuItem(String(localized: "Look Up…"), .lookUp, #selector(openLookUpFromMenu)))
+        menu.addItem(makeMenuItem(String(localized: "Read Text from Screen…"), .readScreen, #selector(readScreenFromMenu)))
 
         let historyItem = NSMenuItem(title: String(localized: "Recent Translations"), action: nil, keyEquivalent: "")
         historyItem.submenu = buildHistoryMenu()
@@ -2618,6 +2879,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: String(localized: "Quit GlossPop"),
                      action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    private func makeMenuItem(_ title: String, _ action: HotKeyAction, _ selector: Selector) -> NSMenuItem {
+        let binding = HotKeyBinding(action: action)
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+        item.target = self
+        guard hotKeys[action] != nil else { return item }   // refused by the system: no chord to show
+        if let key = KeyChord.menuKeyEquivalent(keyCode: binding.keyCode, displayKey: binding.displayKey) {
+            item.keyEquivalent = key
+            item.keyEquivalentModifierMask = Self.cocoaModifiers(fromCarbon: binding.modifiers)
+        } else {
+            item.title = "\(title) (\(binding.displayString))"
+        }
+        return item
+    }
+
+    /// The menu still holds the keyboard while its action runs, so the window opens once it has closed.
+    @objc private func openLookUpFromMenu() {
+        DispatchQueue.main.async { [weak self] in self?.toggleLookUp() }
+    }
+
+    /// Opening the capture while the menu is fading out would leave the menu in the picture.
+    @objc private func readScreenFromMenu() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.readScreen() }
     }
 
     private func buildHistoryMenu() -> NSMenu {
@@ -2675,6 +2960,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openHistory(_ sender: NSMenuItem) {
         guard let entry = sender.representedObject as? HistoryEntry else { return }
+        lookUp.close()
         cancelCurrentTranslation()
         let context = PanelRequestContext(
             cardID: UUID(),
@@ -2699,6 +2985,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func clearHistory() {
         HistoryStore.clear()
+        typedQueries = []
         statusItem?.menu?.cancelTracking() // close the menu so stale items aren't left visible/clickable
     }
 }

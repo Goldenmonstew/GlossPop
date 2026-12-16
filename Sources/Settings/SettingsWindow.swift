@@ -127,7 +127,7 @@ private struct SettingsSeed {
     let launchAtLogin: Bool
     let historyEnabled: Bool
     let compactPanel: Bool
-    let hotKeyDisplay: String
+    let hotKeyDisplays: [HotKeyAction: String]
     let assessmentReport: ModelCapabilityReport?
     let assessmentProgress: ModelCapabilityStage?
     let scrollsToAssessment: Bool
@@ -172,13 +172,17 @@ private struct SettingsSeed {
             launchAtLogin: LoginItem.isActive,
             historyEnabled: HistoryStore.isEnabled,
             compactPanel: PanelConfig.compact,
-            hotKeyDisplay: HotKeyConfig.displayString,
+            hotKeyDisplays: SettingsSeed.savedHotKeyDisplays(),
             assessmentReport: nil,
             assessmentProgress: nil,
             scrollsToAssessment: false,
             isLocalModelDemo: false,
             modelLibrary: .shared
         )
+    }
+
+    static func savedHotKeyDisplays() -> [HotKeyAction: String] {
+        Dictionary(uniqueKeysWithValues: HotKeyAction.allCases.map { ($0, HotKeyBinding(action: $0).displayString) })
     }
 
     static func demo(_ demo: SettingsAssessmentDemo) -> SettingsSeed {
@@ -227,7 +231,7 @@ private struct SettingsSeed {
             launchAtLogin: true,
             historyEnabled: false,
             compactPanel: true,
-            hotKeyDisplay: "⌃⌘T",
+            hotKeyDisplays: [.translateSelection: "⌃⌘T", .lookUp: "⌃⌘L", .readScreen: "⌃⌘X"],
             assessmentReport: demo.report,
             assessmentProgress: demo.progress,
             scrollsToAssessment: !isLocalModel && !isCustomAnthropic,
@@ -364,8 +368,8 @@ private struct SettingsView: View {
     @State private var launchAtLogin: Bool
     @State private var historyEnabled: Bool
     @State private var compactPanel: Bool
-    @State private var hotKeyDisplay: String
-    @State private var recording: Bool
+    @State private var hotKeyDisplays: [HotKeyAction: String]
+    @State private var recording: HotKeyAction?
     @State private var recordMonitor: Any?
     @State private var hotKeyStatus: String?
     @State private var loginStatus: String?
@@ -416,8 +420,8 @@ private struct SettingsView: View {
         _launchAtLogin = State(initialValue: seed.launchAtLogin)
         _historyEnabled = State(initialValue: seed.historyEnabled)
         _compactPanel = State(initialValue: seed.compactPanel)
-        _hotKeyDisplay = State(initialValue: seed.hotKeyDisplay)
-        _recording = State(initialValue: false)
+        _hotKeyDisplays = State(initialValue: seed.hotKeyDisplays)
+        _recording = State(initialValue: nil)
         _recordMonitor = State(initialValue: nil)
         _hotKeyStatus = State(initialValue: nil)
         _loginStatus = State(initialValue: nil)
@@ -643,13 +647,9 @@ private struct SettingsView: View {
         Section("General") {
             Toggle("Launch at login", isOn: $launchAtLogin)
             if let loginStatus { Text(loginStatus).font(.caption).foregroundStyle(.orange) }
-            LabeledContent("Translation hotkey") {
-                Button(recording ? String(localized: "Press a hotkey…  Esc cancels") : hotKeyDisplay) {
-                    recording ? stopRecording() : startRecording()
-                }
-                .frame(minWidth: 140)
-                .tint(recording ? .orange : nil)
-            }
+            LabeledContent("Translation hotkey") { hotKeyButton(.translateSelection) }
+            LabeledContent("Look-up hotkey") { hotKeyButton(.lookUp) }
+            LabeledContent("Screen text hotkey") { hotKeyButton(.readScreen) }
             if let hotKeyStatus { Text(hotKeyStatus).font(.caption).foregroundStyle(.orange) }
             Toggle("Keep translation history (stored in plain text on this Mac)", isOn: $historyEnabled)
             Toggle("Compact popup (hide the source hint line)", isOn: $compactPanel)
@@ -1125,20 +1125,29 @@ private struct SettingsView: View {
         }
     }
 
-    private func startRecording() {
+    private func hotKeyButton(_ action: HotKeyAction) -> some View {
+        Button(recording == action
+            ? String(localized: "Press a hotkey…  Esc cancels") : hotKeyDisplays[action] ?? "") {
+            recording == action ? stopRecording() : startRecording(action)
+        }
+        .frame(minWidth: 140)
+        .tint(recording == action ? .orange : nil)
+    }
+
+    private func startRecording(_ action: HotKeyAction) {
         guard !isDemo else { return }
-        recording = true; hotKeyStatus = nil
-        (NSApp.delegate as? AppDelegate)?.suspendHotKey()   // so the bound chord can be re-recorded
+        stopRecording()
+        recording = action; hotKeyStatus = nil
+        (NSApp.delegate as? AppDelegate)?.suspendHotKeys()   // so a bound chord can be re-recorded
         recordMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
             if event.keyCode == 53 { stopRecording(); return nil } // Esc cancels
             guard let candidate = KeyChord.candidate(from: event) else {
                 hotKeyStatus = String(localized: "The hotkey needs ⌃ or ⌥")   // invalid — keep recording so they can retry
                 return nil
             }
-            // Atomic: applyHotKey already (re)registers the hotkey — new on success, old on failure — so we
-            // must NOT resumeHotKey() afterward (that would double-register the same EventHotKeyID and kill it).
-            if (NSApp.delegate as? AppDelegate)?.applyHotKey(candidate) == true {
-                hotKeyDisplay = HotKeyConfig.displayString; hotKeyStatus = nil
+            // Atomic: applyHotKey already (re)registers every hotkey — this one new on success, old on failure.
+            if (NSApp.delegate as? AppDelegate)?.applyHotKey(candidate, for: action) == true {
+                hotKeyDisplays = SettingsSeed.savedHotKeyDisplays(); hotKeyStatus = nil
             } else {
                 hotKeyStatus = String(localized: "That hotkey is taken — keeping the previous one")
             }
@@ -1148,11 +1157,11 @@ private struct SettingsView: View {
     }
 
     private func stopRecording(restoreHotKey: Bool = true) {
-        let wasRecording = recording
+        let wasRecording = recording != nil
         if let m = recordMonitor { NSEvent.removeMonitor(m); recordMonitor = nil }
-        recording = false
+        recording = nil
         // Only restore on CANCEL (Esc / window close) — when applyHotKey ran, it already set the hotkey.
-        if wasRecording && restoreHotKey { (NSApp.delegate as? AppDelegate)?.resumeHotKey() }
+        if wasRecording && restoreHotKey { (NSApp.delegate as? AppDelegate)?.resumeHotKeys() }
     }
 
     /// A cloud host the user has typed but never confirmed — translation stays DISABLED for it until the

@@ -618,6 +618,27 @@ enum CardRenderAid {
             "A. noun\n① (arrangement) 条理；顺序\n② (command) 命令；指令",
             hasCJK: true
         )
+        func awkward(_ state: AIDictState) -> PanelModel {
+            let model = wordModel(
+                speech: speech, source: "尴尬", sourceLanguage: "zh-Hans", targetLanguage: "en",
+                entry: entry("尴尬", "gāngà", "adjective\n① （难以处理） awkward\n▸ 处境尴尬 be in an awkward position", hasCJK: true),
+                groups: []
+            )
+            model.comparisonState = state
+            if state == .none { model.action = .compareWords }
+            return model
+        }
+        let compared = awkward(.done)
+        compared.comparisonProvenance = " · Cloud"
+        var comparison = SentenceAnalysis()
+        comparison.notes = ["形容场面用 awkward，形容人的感受用 embarrassed。"]
+        comparison.alternatives = [
+            Wording(text: "awkward", register: "形容词", usage: "场面、气氛或处境让人不自在。", example: "There was an awkward silence."),
+            Wording(text: "embarrassed", register: "形容词", usage: "人因出丑而难为情。", example: "I was so embarrassed that I left early."),
+        ]
+        compared.comparison = comparison
+        fixtures.append(Fixture(name: "word-comparison-offered", model: awkward(.none)))
+        fixtures.append(Fixture(name: "word-comparison", model: compared))
         fixtures.append(Fixture(name: "word-redirect", model: wordModel(
             speech: speech, source: "ordering", entry: orderEntry, groups: [])))
         var orderingAI = DictionaryEntry()
@@ -798,6 +819,19 @@ enum CardRenderAid {
             translation: analysis.refinedTranslation, analysis: analysis
         )
 
+        var wordings = SentenceAnalysis()
+        wordings.refinedTranslation = "Could I book an appointment for tomorrow afternoon?"
+        wordings.alternatives = [
+            Wording(text: "Can I come in tomorrow afternoon?", register: "口语", usage: "对诊所、理发店等打电话时最自然。"),
+            Wording(text: "I would like to schedule an appointment for tomorrow afternoon.", register: "正式",
+                    usage: "适合写邮件，或与公司、机构联系。"),
+        ]
+        wordings.notes = ["“预约”用 appointment；订餐厅或酒店要说 reservation。"]
+        let expressed = sentenceModel(
+            speech: speech, source: "我想预约明天下午", sourceLanguage: "zh-Hans", targetLanguage: "en",
+            translation: wordings.refinedTranslation, analysis: wordings
+        )
+
         func longModel() -> PanelModel {
             sentenceModel(
                 speech: speech,
@@ -842,6 +876,7 @@ enum CardRenderAid {
             },
             Fixture(name: "sentence-en-source-translating", model: translating),
             Fixture(name: "sentence-zh-source", model: chinese, compactDiffers: true),
+            Fixture(name: "sentence-wordings", model: expressed),
             Fixture(name: "sentence-long", model: long),
             Fixture(name: "sentence-long-expanded", model: longExpanded),
             Fixture(name: "sentence-line-break", model: lineBreak),

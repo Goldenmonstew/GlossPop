@@ -1,28 +1,62 @@
 import AppKit
 import Carbon.HIToolbox
 
-// Persisted user hotkey (default ⌃⌘T). Stores Carbon keyCode + modifiers + a display key string.
-enum HotKeyConfig {
-    private static let kCode = "hotkey.keyCode"
-    private static let kMods = "hotkey.modifiers"
-    private static let kKey = "hotkey.displayKey"
+/// What a global hotkey does. The raw value is the Carbon hotkey ID.
+enum HotKeyAction: UInt32, CaseIterable, Sendable {
+    case translateSelection = 1
+    case lookUp = 2
+    case readScreen = 3
+}
 
-    static var keyCode: UInt32 {
-        get { (UserDefaults.standard.object(forKey: kCode) as? Int).map(UInt32.init) ?? UInt32(kVK_ANSI_T) }
-        set { UserDefaults.standard.set(Int(newValue), forKey: kCode) }
-    }
-    static var modifiers: UInt32 {
-        get { (UserDefaults.standard.object(forKey: kMods) as? Int).map(UInt32.init) ?? UInt32(controlKey | cmdKey) }
-        set { UserDefaults.standard.set(Int(newValue), forKey: kMods) }
-    }
-    static var displayKey: String {
-        get {
-            guard let stored = UserDefaults.standard.string(forKey: kKey) else { return "T" }
-            return KeyChord.displayKey(keyCode: keyCode, characters: stored)
+/// The persisted chord of one action: Carbon keyCode + modifiers + a display key string.
+struct HotKeyBinding {
+    let action: HotKeyAction
+    var defaults: UserDefaults = .standard
+
+    static var translateSelection: HotKeyBinding { HotKeyBinding(action: .translateSelection) }
+    static var lookUp: HotKeyBinding { HotKeyBinding(action: .lookUp) }
+    static var readScreen: HotKeyBinding { HotKeyBinding(action: .readScreen) }
+
+    private var prefix: String {
+        switch action {
+        case .translateSelection: "hotkey"
+        case .lookUp: "hotkey.lookUp"
+        case .readScreen: "hotkey.readScreen"
         }
-        set { UserDefaults.standard.set(newValue, forKey: kKey) }
     }
-    static var displayString: String { KeyChord.symbols(carbon: modifiers) + displayKey }
+    private var defaultChord: KeyChord.Candidate {
+        let modifiers = UInt32(controlKey | cmdKey)
+        return switch action {
+        case .translateSelection:
+            KeyChord.Candidate(keyCode: UInt32(kVK_ANSI_T), modifiers: modifiers, displayKey: "T")
+        case .lookUp:
+            KeyChord.Candidate(keyCode: UInt32(kVK_ANSI_L), modifiers: modifiers, displayKey: "L")
+        case .readScreen:
+            KeyChord.Candidate(keyCode: UInt32(kVK_ANSI_X), modifiers: modifiers, displayKey: "X")
+        }
+    }
+
+    var keyCode: UInt32 {
+        (defaults.object(forKey: prefix + ".keyCode") as? Int).map(UInt32.init) ?? defaultChord.keyCode
+    }
+    var modifiers: UInt32 {
+        (defaults.object(forKey: prefix + ".modifiers") as? Int).map(UInt32.init) ?? defaultChord.modifiers
+    }
+    var displayKey: String {
+        guard let stored = defaults.string(forKey: prefix + ".displayKey") else { return defaultChord.displayKey }
+        return KeyChord.displayKey(keyCode: keyCode, characters: stored)
+    }
+    var displayString: String { KeyChord.symbols(carbon: modifiers) + displayKey }
+
+    func save(_ chord: KeyChord.Candidate) {
+        defaults.set(Int(chord.keyCode), forKey: prefix + ".keyCode")
+        defaults.set(Int(chord.modifiers), forKey: prefix + ".modifiers")
+        defaults.set(chord.displayKey, forKey: prefix + ".displayKey")
+    }
+
+    func matches(_ chord: KeyChord.Candidate) -> Bool {
+        keyCode == chord.keyCode && modifiers == chord.modifiers
+    }
 }
 
 enum KeyChord {

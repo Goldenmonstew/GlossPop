@@ -87,6 +87,26 @@ struct DictionaryRecords: @unchecked Sendable {
     }()
 
     private static let plainTextVersion: CFIndex = 3
+    private static let prefixSearch: CFIndex = 1
+
+    /// Headwords starting with `prefix` across the active dictionaries, in their order. A Chinese headword
+    /// comes back with its pinyin after two spaces ("尴尬  gāngà"), which is dropped.
+    func headwords(startingWith prefix: String, limit: Int) -> [String] {
+        guard let list = array(active()?.takeUnretainedValue(), ofType: dictionaryType) else { return [] }
+        return list.flatMap { dictionary -> [String] in
+            // The Wikipedia "dictionary" queries the network; never touch it.
+            guard let id = string(identifier(dictionary)?.takeUnretainedValue()),
+                  !id.localizedCaseInsensitiveContains("wikipedia"),
+                  let found = array(records(dictionary, prefix as CFString, Self.prefixSearch, limit)?.takeRetainedValue(),
+                                    ofType: recordType) else { return [] }
+            return found.compactMap { string(headword($0)?.takeUnretainedValue()).map(Self.withoutPinyin) }
+        }
+    }
+
+    static func withoutPinyin(_ headword: String) -> String {
+        let end = headword.range(of: "  ")?.lowerBound ?? headword.endIndex
+        return headword[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// Plain-text entries for every homograph of `headword`, taken from the active dictionary whose
     /// records include `publicText` (the entry DCSCopyTextDefinition returned), so the groups come

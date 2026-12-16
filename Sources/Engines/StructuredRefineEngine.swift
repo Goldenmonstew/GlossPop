@@ -67,6 +67,34 @@ enum StructuredPrompt {
                     + "\n\nNow analyse this one.\nSentence: \(s)"
             }
             return spec + "\nSentence: \(s)"
+        case .expression:
+            // firstLanguage = the language to write in; secondLanguage = the reader's own language.
+            return """
+            A \(second) speaker wants to say the sentence below in \(first). Give 2 or 3 ways a native \
+            speaker of \(first) would actually say it (or write it, for a sign or notice), the most natural \
+            one first. They must differ \
+            in tone or situation (for example casual, neutral, formal), not just swap a synonym, and must keep \
+            the original meaning without adding facts. Write "text" in \(first). Write "register" (one or two \
+            words for the tone) and "usage" (one short sentence: when it fits, or how it differs from the \
+            others) in \(second). Use "notes", in \(second), only for a literal translation that would sound \
+            wrong or a point the sentence leaves ambiguous; otherwise []. Return JSON:
+            {"alternatives":[{"text":"(in \(first))","register":"(in \(second))","usage":"(in \(second))"}],"notes":["(in \(second))"]}
+            Sentence: \(s)
+            """
+        case .comparison:
+            // Languages as for .expression.
+            return """
+            A \(second) speaker looked up the term below and needs to choose the right word in \(first). \
+            Compare the 2 to 4 most useful \(first) translations, the most common first. Include only words \
+            a learner could really confuse; give just one when there is only one sensible translation. Write \
+            "text" (the word or phrase alone) and "example" (one short natural sentence using it) in \(first). \
+            Write "register" (part of speech, plus the tone when it is not neutral) and "usage" (one short \
+            sentence: what it describes and how it differs from the others) in \(second). In "notes" put one \
+            sentence in \(second) with the quickest way to choose between them, or [] when there is only one \
+            word. Return JSON:
+            {"alternatives":[{"text":"(in \(first))","register":"(in \(second))","usage":"(in \(second))","example":"(in \(first))"}],"notes":["(in \(second))"]}
+            Term: \(s)
+            """
         }
     }
 
@@ -152,6 +180,12 @@ enum StructuredJSON {
         a.refinedTranslation = json["refinedTranslation"] as? String ?? ""
         a.literalTranslation = json["literalTranslation"] as? String ?? ""
         a.notes = (json["notes"] as? [String]) ?? []
+        a.alternatives = (json["alternatives"] as? [[String: Any]] ?? []).compactMap {
+            let text = ($0["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return Wording(text: text, register: $0["register"] as? String ?? "", usage: $0["usage"] as? String ?? "",
+                           example: $0["example"] as? String ?? "")
+        }
         if let syn = json["syntax"] as? [String: Any] {
             var b = SyntaxBreakdown()
             b.subject = syn["subject"] as? String ?? ""

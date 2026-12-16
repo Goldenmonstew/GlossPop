@@ -187,7 +187,7 @@ extension AnthropicCompatibleEngine: StructuredRefineEngine {
                         continue
                     }
                     return .dictionary(entry)
-                case .sentence:
+                case .sentence, .expression, .comparison:
                     let analysis = StructuredJSON.sentence(from: object)
                     if analysis.isEmpty {
                         lastError = RefineError.emptyStructuredResult

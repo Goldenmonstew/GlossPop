@@ -40,8 +40,12 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 ## Use
 
 - Select text in any app → press **⌃⌘T** → the panel pops up near your cursor.
+- Press **⌃⌘L**, or choose **Look Up…** in the menu-bar menu, to type a word or sentence instead of selecting one. It works in both directions: a word gives its dictionary entry, and a sentence in your own language gives a translation plus, with a model configured, two or three other ways to say it, each with its tone and when to use it. **Return** looks it up; **Esc** or a click elsewhere closes it.
+- On the card of a word in your own language, **Compare Words** asks your model which translation fits: what each one describes, how they differ, and an example of each. The word is sent only when you click it.
+- As you type, the look-up window completes words and phrases and corrects misspelt ones from the dictionaries and spelling checkers already on your Mac, so nothing you type is sent anywhere. **↑** and **↓** move through the list. An empty field, or **↓** at the end of the text, lists recent look-ups: those since launch, kept in memory only, and your Translation History if you turned it on.
+- Press **⌃⌘X**, or choose **Read Text from Screen…** in the menu, and drag over an image, a scanned PDF or anything else that cannot be selected. The text appears in the look-up window, where you can correct it, with its translation. Recognition runs on your Mac and the screenshot is deleted at once. macOS asks for **Screen Recording** permission the first time; nothing else in GlossPop needs it.
 - **Esc** or click away to dismiss. The selection in the source app stays intact.
-- Open **Settings…** from the menu-bar icon to choose the target language, output mode, and translation engine.
+- Open **Settings…** from the menu-bar icon to change the shortcuts and choose the target language, output mode, and translation engine.
 - On a card for an English word or phrase (including phrasal verbs such as *give up*, and words the system dictionary does not have), the ↗ button looks it up in the Cambridge Dictionary in your browser.
 - When the system dictionary files a word under another form (*ordering* under *order*, *colors* under *colour*), the card keeps the word you selected, reads it aloud as written and shows the entry as “→ order”. With *Offline first, AI for missing words*, the AI dictionary also explains the exact form.
 
@@ -64,7 +68,7 @@ Settings ▸ *Sentences* ▸ **Sentence translation** decides who translates a s
 
 - **Instant first** (default) — an on-device translation appears at once, then your model's translation replaces it once it has caught up, and adds the analysis.
 - **Model only** — sentences go straight to your model, as before.
-- **Offline only** — sentences are translated on your Mac and never sent anywhere.
+- **Offline only** — sentences are translated on your Mac and never sent anywhere, unless you click **Other Wordings** on a sentence you typed in the look-up window, which sends that one to your model.
 
 **Instant engine** chooses the on-device translator:
 
