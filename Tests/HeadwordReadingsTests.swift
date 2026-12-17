@@ -61,7 +61,7 @@ final class HeadwordReadingsTests: XCTestCase {
         XCTAssertEqual(rows, [
             ReadingRow(group: 0, label: "", items: [
                 ReadingItem(tag: .british, text: "/təˈmɑːtəʊ/", button: uk),
-                ReadingItem(tag: .american, text: "/təˈmeɪˌdoʊ/", button: us),
+                ReadingItem(tag: .american, text: "/təˈmeɪˌtoʊ/", button: us),
             ]),
         ])
     }
@@ -72,18 +72,18 @@ final class HeadwordReadingsTests: XCTestCase {
         XCTAssertEqual(rows.map(\.group), [0, 1])
         XCTAssertEqual(rows[1].items, [
             ReadingItem(tag: .british, text: "/rɪˈkɔːd/", button: uk),
-            ReadingItem(tag: .american, text: "/rəˈkɔrd/", button: us),
+            ReadingItem(tag: .american, text: "/rəˈkɔːrd/", button: us),
         ])
         let lead = HeadwordReadings.rows(language: "en", groups: Shapes.lead, printed: "", hasVoice: true)
-        XCTAssertEqual(lead[1].items.map(\.text), ["/lɛd/", "/lɛd/"])
+        XCTAssertEqual(lead[1].items.map(\.text), ["/led/", "/led/"])
     }
 
     func testExpectedBehaviourSeveralTranscriptionsOfOneAccentArePrintedTogether() {
         let rows = HeadwordReadings.rows(language: "en", groups: Shapes.schedule, printed: "", hasVoice: true)
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows[0].items, [
-            ReadingItem(tag: .british, text: "/ˈʃɛdjuːl, ˈskɛdjuːl/", button: uk),
-            ReadingItem(tag: .american, text: "/ˈskɛˌdʒul, ˈskɛdʒəl/", button: us),
+            ReadingItem(tag: .british, text: "/ˈʃedjuːl, ˈskedjuːl/", button: uk),
+            ReadingItem(tag: .american, text: "/ˈskeˌdʒuːl, ˈskedʒəl/", button: us),
         ])
     }
 
@@ -108,13 +108,13 @@ final class HeadwordReadingsTests: XCTestCase {
         XCTAssertEqual(rows[0].label, "adjective, noun")
         XCTAssertEqual(rows[0].items, [
             ReadingItem(tag: .british, text: nil, button: uk),
-            ReadingItem(tag: .american, text: "/ˈprɛznt/", button: us),
+            ReadingItem(tag: .american, text: "/ˈpreznt/", button: us),
         ])
     }
 
     func testEdgeCaseWithoutAVoiceTranscriptionsStayAndButtonsGo() {
         let rows = HeadwordReadings.rows(language: "en", groups: Shapes.present, printed: "", hasVoice: false)
-        XCTAssertEqual(rows[0].items, [ReadingItem(tag: .american, text: "/ˈprɛznt/", button: nil)])
+        XCTAssertEqual(rows[0].items, [ReadingItem(tag: .american, text: "/ˈpreznt/", button: nil)])
         XCTAssertEqual(rows[1].items.compactMap(\.button), [])
     }
 
@@ -413,11 +413,11 @@ final class HeadwordReadingsTests: XCTestCase {
 
         let rows = HeadwordReadings.rows(language: "en", groups: Shapes.record, printed: "", hasVoice: true, accents: accents)
         XCTAssertEqual(rows[0].items, [
-            ReadingItem(tag: .british, text: "/ˈrɛkɔːd/", button: nil),
-            ReadingItem(tag: .american, text: "/ˈrɛkərd/", button: us),
+            ReadingItem(tag: .british, text: "/ˈrekɔːd/", button: nil),
+            ReadingItem(tag: .american, text: "/ˈrekərd/", button: us),
         ])
         let present = HeadwordReadings.rows(language: "en", groups: Shapes.present, printed: "", hasVoice: true, accents: accents)
-        XCTAssertEqual(present[0].items, [ReadingItem(tag: .american, text: "/ˈprɛznt/", button: us)])
+        XCTAssertEqual(present[0].items, [ReadingItem(tag: .american, text: "/ˈpreznt/", button: us)])
         let bare = HeadwordReadings.rows(language: "en", groups: [], printed: "", hasVoice: true, accents: accents)
         XCTAssertEqual(bare[0].items, [ReadingItem(tag: .american, text: nil, button: us)])
     }
@@ -438,8 +438,8 @@ final class HeadwordReadingsTests: XCTestCase {
 
         let rows = HeadwordReadings.rows(language: "en", groups: Shapes.record, printed: "", hasVoice: true, accents: accents)
         XCTAssertEqual(rows[0].items, [
-            ReadingItem(tag: .british, text: "/ˈrɛkɔːd/", button: nil),
-            ReadingItem(tag: .american, text: "/ˈrɛkərd/", button: nil),
+            ReadingItem(tag: .british, text: "/ˈrekɔːd/", button: nil),
+            ReadingItem(tag: .american, text: "/ˈrekərd/", button: nil),
             ReadingItem(tag: nil, text: nil, button: plain),
         ])
         XCTAssertEqual(rows[1].items.compactMap(\.button), [], "one button for the whole headword")
@@ -489,7 +489,7 @@ final class HeadwordReadingsTests: XCTestCase {
         )
         XCTAssertEqual(record.map(\.label), ["noun", "verb"])
         XCTAssertEqual(record.flatMap(\.items), [
-            ReadingItem(tag: .british, text: "/ˈrɛkɔːd/", button: uk),
+            ReadingItem(tag: .british, text: "/ˈrekɔːd/", button: uk),
             ReadingItem(tag: .british, text: "/rɪˈkɔːd/", button: uk),
         ])
 
@@ -498,7 +498,7 @@ final class HeadwordReadingsTests: XCTestCase {
         )
         XCTAssertEqual(tomato, [
             ReadingRow(group: 0, label: "", items: [
-                ReadingItem(tag: .american, text: "/təˈmeɪˌdoʊ/", button: us),
+                ReadingItem(tag: .american, text: "/təˈmeɪˌtoʊ/", button: us),
             ]),
         ])
     }
@@ -509,7 +509,7 @@ final class HeadwordReadingsTests: XCTestCase {
         )
         XCTAssertEqual(rows.map(\.group), [0, 1])
         XCTAssertEqual(rows[0].items, [ReadingItem(tag: .british, text: nil, button: uk)])
-        XCTAssertEqual(rows[1].items, [ReadingItem(tag: .british, text: "/prɪˈzɛnt/", button: uk)])
+        XCTAssertEqual(rows[1].items, [ReadingItem(tag: .british, text: "/prɪˈzent/", button: uk)])
         XCTAssertEqual(HeadwordReadings.transcription(groups: Shapes.present, group: 0, accent: .british), "ˈprɛznt")
 
         let silent = HeadwordReadings.rows(
@@ -517,7 +517,7 @@ final class HeadwordReadingsTests: XCTestCase {
         )
         XCTAssertEqual(silent, [
             ReadingRow(group: 1, label: "verb", items: [
-                ReadingItem(tag: .british, text: "/prɪˈzɛnt/", button: nil),
+                ReadingItem(tag: .british, text: "/prɪˈzent/", button: nil),
             ]),
         ])
     }
@@ -548,7 +548,7 @@ final class HeadwordReadingsTests: XCTestCase {
             hasVoice: true, accents: [.american], shown: [.british]
         )
         XCTAssertEqual(record[0].items, [
-            ReadingItem(tag: .british, text: "/ˈrɛkɔːd/", button: nil),
+            ReadingItem(tag: .british, text: "/ˈrekɔːd/", button: nil),
             ReadingItem(tag: nil, text: nil, button: unlabelled),
         ])
         XCTAssertEqual(record[1].items, [
@@ -564,7 +564,7 @@ final class HeadwordReadingsTests: XCTestCase {
                 ReadingItem(tag: nil, text: nil, button: unlabelled),
             ]),
             ReadingRow(group: 1, label: "verb", items: [
-                ReadingItem(tag: .british, text: "/prɪˈzɛnt/", button: nil),
+                ReadingItem(tag: .british, text: "/prɪˈzent/", button: nil),
             ]),
         ])
 

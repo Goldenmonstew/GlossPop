@@ -93,6 +93,8 @@ enum HeadwordReadings {
     ///   shown accent has its own voice but `hasVoice` says some English voice exists (en-AU, en-IE, or
     ///   only the accent not shown), one unlabelled button reads the spelling with it; the
     ///   transcriptions and tags stay printed.
+    /// - `inflection`: the transcriptions of an inflected headword without groups of its own, in learner's
+    ///   notation (`InflectedPronunciation`). They are printed beside the buttons, which read the spelling.
     /// - `shown`: the accents word cards show; another accent's tag, transcription and button are left
     ///   out. Accent-less transcriptions and the printed text stay, since their accent is unknown; a
     ///   shown accent without a transcription keeps its tag and button when it has a voice, and is left
@@ -101,6 +103,7 @@ enum HeadwordReadings {
         language: String,
         groups: [PronunciationGroup],
         printed: String,
+        inflection: [PronunciationVariant] = [],
         hasVoice: Bool,
         accents: Set<EnglishAccent> = Set(EnglishAccent.allCases),
         shown: Set<EnglishAccent> = Set(EnglishAccent.allCases)
@@ -117,8 +120,12 @@ enum HeadwordReadings {
         let unlabelled = offersUnlabelledEnglishButton(hasVoice: hasVoice, accents: voiced)
         guard !groups.isEmpty else {
             var items: [ReadingItem] = []
-            if !printedText.isEmpty { items.append(ReadingItem(tag: nil, text: printedText, button: nil)) }
-            if hasVoice {
+            if !inflection.isEmpty {
+                items = Self.items(for: inflection, hasVoice: hasVoice, accents: voiced, order: order)
+            } else if !printedText.isEmpty {
+                items.append(ReadingItem(tag: nil, text: LearnerIPA.unlabelled(printedText), button: nil))
+            }
+            if hasVoice, inflection.isEmpty {
                 items += order.filter(voiced.contains).map {
                     ReadingItem(tag: $0, text: nil, button: ReadingButton(accent: $0))
                 }
@@ -129,7 +136,7 @@ enum HeadwordReadings {
             return items.isEmpty ? [] : [ReadingRow(group: 0, label: "", items: items)]
         }
         var rows: [ReadingRow] = groups.enumerated().compactMap { index, group in
-            let items = items(for: group, hasVoice: hasVoice, accents: voiced, order: order)
+            let items = items(for: LearnerIPA.variants(group.variants), hasVoice: hasVoice, accents: voiced, order: order)
             return items.isEmpty ? nil : ReadingRow(group: index, label: group.label, items: items)
         }
         // The spelling sounds the same for every reading, so one button serves the whole headword. It sits on
@@ -154,16 +161,16 @@ enum HeadwordReadings {
     /// Accent-less transcriptions are printed once, before the accent buttons; accented ones next to
     /// their own tag. An accent without a transcription keeps its tag and button.
     private static func items(
-        for group: PronunciationGroup,
+        for variants: [PronunciationVariant],
         hasVoice: Bool,
         accents: Set<EnglishAccent>,
         order: [EnglishAccent]
     ) -> [ReadingItem] {
         var items: [ReadingItem] = []
-        let plain = group.variants.filter { $0.accent == nil }.map(\.ipa)
+        let plain = variants.filter { $0.accent == nil }.map(\.ipa)
         if !plain.isEmpty { items.append(ReadingItem(tag: nil, text: slashed(plain), button: nil)) }
         for accent in order {
-            let ipa = group.variants.filter { $0.accent == accent }.map(\.ipa)
+            let ipa = variants.filter { $0.accent == accent }.map(\.ipa)
             let text = ipa.isEmpty ? nil : slashed(ipa)
             let button = hasVoice && accents.contains(accent) ? ReadingButton(accent: accent) : nil
             guard text != nil || button != nil else { continue }

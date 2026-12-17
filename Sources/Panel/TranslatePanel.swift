@@ -62,6 +62,8 @@ final class PanelModel {
     private(set) var resultActionError: ResultActionFailure?
     /// System dictionary pronunciation groups of the headword; nil until known for this card.
     var pronunciationGroups: [PronunciationGroup]?
+    /// Transcriptions of an inflected headword the dictionary files under its base form; printed only.
+    var inflection: [PronunciationVariant] = []
     var scrollsHeadword = false
     @ObservationIgnored let wordCardMeasurements = WordCardViewportMeasurements()
     /// The translation once it has finished streaming; nil before that and on word cards.
@@ -310,6 +312,7 @@ final class PanelModel {
         copyFeedbackGeneration &+= 1
         resultActionError = nil
         pronunciationGroups = nil
+        inflection = []
         wordCaption = nil
         sourceExpanded = false
         finishedTranslation = nil
@@ -1110,7 +1113,7 @@ struct SystemDictionaryCard: View {
             if showsHeadword {
                 HeadwordHeader(
                     headword: entry.headword.isEmpty ? "" : headwordPrefix + entry.headword,
-                    pronunciation: entry.pronunciation
+                    pronunciation: LearnerIPA.labelled(entry.pronunciation)
                 )
             }
             if !entry.body.isEmpty {

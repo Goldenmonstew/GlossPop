@@ -208,7 +208,7 @@ enum SentenceSpeech {
             { $0.accent == accent }, { $0.accent == nil }, { $0.accent != accent },
         ]
         for pick in picks {
-            let ipa = group.variants.filter(pick).map(\.ipa)
+            let ipa = LearnerIPA.variants(group.variants).filter(pick).map(\.ipa)
             if !ipa.isEmpty { return HeadwordReadings.slashed(ipa) }
         }
         return nil

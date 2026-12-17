@@ -121,6 +121,7 @@ struct PinnedWordCardHeadword: View {
             language: language,
             groups: groups,
             printed: headword.pronunciation,
+            inflection: model.inflection,
             hasVoice: model.speech?.canSpeak(language: language) ?? false,
             accents: HeadwordReadings.labelledAccents(in: model.speech?.voices ?? []),
             shown: model.accentDisplay().shownAccents
@@ -139,7 +140,7 @@ struct PinnedWordCardHeadword: View {
     /// the card shows, so the entry's text would print a hidden accent ("AmE …" on a British-only card).
     var printedPronunciation: String {
         guard let groups = model.pronunciationGroups, !groups.isEmpty, readings == nil else {
-            return headword.pronunciation
+            return LearnerIPA.labelled(headword.pronunciation)
         }
         return ""
     }

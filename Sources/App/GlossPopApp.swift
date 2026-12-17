@@ -2644,14 +2644,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Looks up the headword's pronunciation groups off the main actor; the result is dropped when the
-    /// card has changed meanwhile. Redirected system entries and text that cannot be English get no groups at once.
+    /// card has changed meanwhile. A redirected system entry gets no groups, only its
+    /// inflection's transcription when known; text that cannot be English gets neither, at once.
     private func startPronunciationLookup() {
         pronunciationLookup?.cancel()
         guard let context = panel.model.context else { return }
         let cardID = context.cardID
         let term = context.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !panel.model.systemEntryIsRedirect,
-              HeadwordReadings.shouldLookUpGroups(
+        guard HeadwordReadings.shouldLookUpGroups(
                   sourceLanguage: context.sourceLanguage, headword: term, likelyLanguage: context.likelySourceLanguage
               ) else {
             applyPronunciationGroups([], cardID: cardID)
@@ -2659,24 +2659,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         pronunciationLookup = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let lookup = Task.detached(priority: .userInitiated) { () -> [PronunciationGroup] in
-                guard !Task.isCancelled else { return [] }
-                return SystemDictionary.headwordPronunciationGroups(for: term)
+            let lookup = Task.detached(priority: .userInitiated) { () -> ([PronunciationGroup], [PronunciationVariant]) in
+                guard !Task.isCancelled else { return ([], []) }
+                let groups = SystemDictionary.headwordPronunciationGroups(for: term)
+                return (groups, groups.isEmpty ? SystemDictionary.inflectedPronunciation(of: term) ?? [] : [])
             }
-            let groups = await withTaskCancellationHandler {
+            let (groups, inflection) = await withTaskCancellationHandler {
                 await lookup.value
             } onCancel: {
                 lookup.cancel()
             }
             guard !Task.isCancelled else { return }
-            self?.applyPronunciationGroups(groups, cardID: cardID)
+            self?.applyPronunciationGroups(groups, inflection: inflection, cardID: cardID)
         }
     }
 
-    private func applyPronunciationGroups(_ groups: [PronunciationGroup], cardID: UUID) {
+    private func applyPronunciationGroups(
+        _ groups: [PronunciationGroup], inflection: [PronunciationVariant] = [], cardID: UUID
+    ) {
         guard HeadwordReadings.acceptsLookup(
             for: cardID, currentCardID: panel.model.context?.cardID, isWordCard: panel.model.isWordCard
         ) else { return }
+        panel.model.inflection = inflection
         panel.model.pronunciationGroups = groups
         panel.refresh()
         autoPlayIfEligible()

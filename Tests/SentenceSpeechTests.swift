@@ -156,7 +156,7 @@ final class SentenceSpeechTests: XCTestCase {
         )
         XCTAssertEqual(noun.label, "noun")
         XCTAssertEqual(noun.transcription, HeadwordReadings.transcription(groups: Groups.record, group: 0, accent: .american))
-        XCTAssertEqual(noun.printed, "/ˈrɛkərd/")
+        XCTAssertEqual(noun.printed, "/ˈrekərd/")
     }
 
     func testExpectedBehaviourImperativeReadingOverridesTheTaggedNoun() {
@@ -181,7 +181,7 @@ final class SentenceSpeechTests: XCTestCase {
 
         XCTAssertEqual(
             SentenceSpeech.reading(word: "lead", context: context, accent: .british),
-            TokenReading(word: "lead", label: "noun", transcription: "lɛd", printed: "/lɛd/")
+            TokenReading(word: "lead", label: "noun", transcription: "lɛd", printed: "/led/")
         )
     }
 
@@ -261,8 +261,8 @@ final class SentenceSpeechTests: XCTestCase {
             word: "Tomato", context: TokenContext(partOfSpeech: "noun", headword: "tomato", groups: Groups.tomato),
             accent: .american
         )
-        XCTAssertEqual(reading, TokenReading(word: "Tomato", label: nil, transcription: nil, printed: "/təˈmeɪˌdoʊ/"))
-        XCTAssertEqual(SentenceSpeech.caption(reading), "Tomato · /təˈmeɪˌdoʊ/")
+        XCTAssertEqual(reading, TokenReading(word: "Tomato", label: nil, transcription: nil, printed: "/təˈmeɪˌtoʊ/"))
+        XCTAssertEqual(SentenceSpeech.caption(reading), "Tomato · /təˈmeɪˌtoʊ/")
         let plural = SentenceSpeech.reading(
             word: "tomatoes", context: TokenContext(partOfSpeech: "noun", headword: "tomato", groups: Groups.tomato),
             accent: .american
@@ -282,7 +282,7 @@ final class SentenceSpeechTests: XCTestCase {
     }
 
     func testEdgeCasePrintedFallsBackWhenTheAccentIsMissing() {
-        XCTAssertEqual(SentenceSpeech.printed(Groups.present[0], accent: .british), "/ˈprɛznt/")
+        XCTAssertEqual(SentenceSpeech.printed(Groups.present[0], accent: .british), "/ˈpreznt/")
         XCTAssertEqual(SentenceSpeech.printed(Groups.read[1], accent: .american), "/red/")
     }
 

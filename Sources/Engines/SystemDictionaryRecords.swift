@@ -20,6 +20,13 @@ extension SystemDictionary {
         pronunciationGroups(for: term, skippingRedirects: true)
     }
 
+    /// Transcriptions of `term` when the public lookup files it under its base form; nil when they cannot be
+    /// worked out reliably. Safe to call off the main actor.
+    static func inflectedPronunciation(of term: String) -> [PronunciationVariant]? {
+        guard let base = lookup(term)?.headword, isRedirect(headword: base, from: term) else { return nil }
+        return InflectedPronunciation.variants(of: term, base: base, groups: pronunciationGroups(for: base))
+    }
+
     private static func pronunciationGroups(for term: String, skippingRedirects: Bool) -> [PronunciationGroup] {
         let t = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return [] }

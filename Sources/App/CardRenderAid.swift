@@ -648,6 +648,12 @@ enum CardRenderAid {
             Sense(partOfSpeech: "noun", definition: "the arrangement of things in a sequence", translation: "排序；排列"),
             Sense(partOfSpeech: "verb", definition: "requesting goods or giving a command", translation: "订购；命令"),
         ]
+        let hedging = wordModel(
+            speech: speech, source: "hedging",
+            entry: entry("hedge", "BrE hɛdʒ, AmE hɛdʒ", "A. noun\n① (line of bushes) 树篱", hasCJK: true), groups: []
+        )
+        hedging.inflection = [v(.british, "ˈhedʒɪŋ"), v(.american, "ˈhedʒɪŋ")]
+        fixtures.append(Fixture(name: "word-redirect-inflection", model: hedging))
         fixtures.append(Fixture(name: "word-redirect-ai", model: wordModel(
             speech: speech, source: "ordering", entry: orderEntry, aiEntry: orderingAI, groups: [])))
         // Too wide for one line: the accents stack.

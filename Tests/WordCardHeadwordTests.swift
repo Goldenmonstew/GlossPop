@@ -195,8 +195,8 @@ final class WordCardHeadwordTests: XCTestCase {
         let readings = try XCTUnwrap(header.readings)
         let us = ReadingButton(accent: .american)
         XCTAssertEqual(readings.rows.flatMap(\.items), [
-            ReadingItem(tag: .american, text: "/ˈrɛkərd/", button: us),
-            ReadingItem(tag: .american, text: "/rəˈkɔrd/", button: us),
+            ReadingItem(tag: .american, text: "/ˈrekərd/", button: us),
+            ReadingItem(tag: .american, text: "/rəˈkɔːrd/", button: us),
         ])
     }
 
