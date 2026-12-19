@@ -42,6 +42,7 @@ struct SpeakerButton: View {
 
 /// Headword pronunciations with their speaker buttons, built from `HeadwordReadings.rows`.
 struct HeadwordReadingsView: View {
+    @Environment(\.cardStyle) private var cardStyle
     let rows: [ReadingRow]
     let cardID: UUID
     let headword: String
@@ -58,7 +59,7 @@ struct HeadwordReadingsView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 VStack(alignment: .leading, spacing: 1) {
                     if !row.label.isEmpty {
-                        Text(row.label).font(.caption).italic().foregroundStyle(.secondary)
+                        Text(row.label).font(cardStyle.caption).italic().foregroundStyle(.secondary)
                     }
                     // Accents side by side when they fit the card, one per line otherwise.
                     ViewThatFits(in: .horizontal) {
@@ -74,10 +75,10 @@ struct HeadwordReadingsView: View {
         ForEach(Array(row.items.enumerated()), id: \.offset) { _, item in
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 if let tag = item.tag {
-                    Text(tag.shortTag).font(.caption).foregroundStyle(.secondary)
+                    Text(tag.shortTag).font(cardStyle.caption).foregroundStyle(.secondary)
                 }
                 if let text = item.text {
-                    Text(text).font(.callout).foregroundStyle(.secondary)
+                    Text(text).font(cardStyle.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let button = item.button {
@@ -99,7 +100,7 @@ struct HeadwordReadingsView: View {
         ) {
             onSpeak(request)
         }
-        .font(.callout)
+        .font(cardStyle.callout)
         .recordSpeechSelfTestFrame(.reading(group: group, accent: button.accent))
     }
 }
@@ -109,6 +110,7 @@ struct PinnedWordCardHeadword: View {
     let model: PanelModel
     let headword: WordCardHeadword
     let onResultEvent: (ResultCardEvent) -> Void
+    @Environment(\.cardStyle) private var cardStyle
 
     /// Wait for the pronunciation groups before replacing the printed pronunciation with reading rows.
     var readings: HeadwordReadingsView? {
@@ -148,13 +150,14 @@ struct PinnedWordCardHeadword: View {
     var body: some View {
         HeadwordHeader(headword: headword.text, pronunciation: printedPronunciation, readings: readings)
             .textSelection(.enabled)
-            .frame(width: 332, alignment: .leading)
+            .cardWidth(cardStyle)
     }
 }
 
 /// The headword line of a dictionary section: the headword with its printed pronunciation, or with
 /// reading rows when the result card supplies them.
 struct HeadwordHeader: View {
+    @Environment(\.cardStyle) private var cardStyle
     let headword: String
     let pronunciation: String
     var readings: HeadwordReadingsView?
@@ -176,7 +179,7 @@ struct HeadwordHeader: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 headwordText
                 if !pronunciation.isEmpty {
-                    Text(pronunciation).font(.callout).foregroundStyle(.secondary)
+                    Text(pronunciation).font(cardStyle.callout).foregroundStyle(.secondary)
                 }
             }
         }
@@ -190,6 +193,6 @@ struct HeadwordHeader: View {
     }
 
     @ViewBuilder private var headwordText: some View {
-        if !headword.isEmpty { Text(headword).font(.title3).bold() }
+        if !headword.isEmpty { Text(headword).font(cardStyle.headword).bold() }
     }
 }

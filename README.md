@@ -33,7 +33,7 @@ Most swipe-translators are fragile (resident event taps that lag the system, cli
 
 1. Download the latest **`GlossPop-x.y.z.dmg`** from the [**Releases**](https://github.com/Goldenmonstew/GlossPop/releases/latest) page (notarized by Apple).
 2. Open the DMG and drag **GlossPop** to **Applications**.
-3. Launch it — a 💬 icon appears in the menu bar. On your first translation, grant **Accessibility** when prompted (System Settings ▸ Privacy & Security ▸ Accessibility ▸ enable GlossPop). This is how it reads your selection without the clipboard.
+3. Launch it — its window opens and a 💬 icon appears in the menu bar. On your first translation of a selection, grant **Accessibility** when prompted (System Settings ▸ Privacy & Security ▸ Accessibility ▸ enable GlossPop). This is how it reads your selection without the clipboard.
 
 Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (or menu ▸ Check for Updates…).
 
@@ -42,12 +42,20 @@ Updates are delivered automatically via [Sparkle](https://sparkle-project.org) (
 - Select text in any app → press **⌃⌘T** → the panel pops up near your cursor.
 - Press **⌃⌘L**, or choose **Look Up…** in the menu-bar menu, to type a word or sentence instead of selecting one. It works in both directions: a word gives its dictionary entry, and a sentence in your own language gives a translation plus, with a model configured, two or three other ways to say it, each with its tone and when to use it. **Return** looks it up; **Esc** or a click elsewhere closes it.
 - On the card of a word in your own language, **Compare Words** asks your model which translation fits: what each one describes, how they differ, and an example of each. The word is sent only when you click it.
-- As you type, the look-up window completes words and phrases and corrects misspelt ones from the dictionaries and spelling checkers already on your Mac, so nothing you type is sent anywhere. **↑** and **↓** move through the list. An empty field, or **↓** at the end of the text, lists recent look-ups: those since launch, kept in memory only, and your Translation History if you turned it on.
-- Press **⌃⌘X**, or choose **Read Text from Screen…** in the menu, and drag over an image, a scanned PDF or anything else that cannot be selected. The text appears in the look-up window, where you can correct it, with its translation. Recognition runs on your Mac and the screenshot is deleted at once. macOS asks for **Screen Recording** permission the first time; nothing else in GlossPop needs it.
+- As you type, the look-up field completes words and phrases and corrects misspelt ones from the dictionaries and spelling checkers already on your Mac, so nothing you type is sent anywhere. **↑** and **↓** move through the list. An empty field, or **↓** at the end of the text, lists recent look-ups: those since launch, kept in memory only, and your Translation History if you turned it on.
+- Press **⌃⌘X**, or choose **Read Text from Screen…** in the menu, and drag over an image, a scanned PDF or anything else that cannot be selected. The text appears in the look-up field, where you can correct it, with its translation. Recognition runs on your Mac and the screenshot is deleted at once. macOS asks for **Screen Recording** permission the first time; nothing else in GlossPop needs it.
 - **Esc** or click away to dismiss. The selection in the source app stays intact.
 - Open **Settings…** from the menu-bar icon to change the shortcuts and choose the target language, output mode, and translation engine.
 - On a card for an English word or phrase (including phrasal verbs such as *give up*, and words the system dictionary does not have), the ↗ button looks it up in the Cambridge Dictionary in your browser.
 - When the system dictionary files a word under another form (*ordering* under *order*, *colors* under *colour*), the card keeps the word you selected, reads it aloud as written and shows the entry as “→ order”. With *Offline first, AI for missing words*, the AI dictionary also explains the exact form.
+
+## The window (v1.5)
+
+The shortcuts bring up a small card and then get out of the way. For longer reading there is also an ordinary window:
+
+- Open GlossPop from the Dock, Launchpad or Spotlight, or choose **Open GlossPop** in the menu-bar menu. Type or paste a word or sentence at the top, read the result as a page, and pick up earlier look-ups in the sidebar. Closing the window leaves GlossPop running in the menu bar, and it does not open when GlossPop starts at login.
+- The window and the card work side by side: a look-up on one never interrupts the other. Text you select in the window works with the translation shortcut too.
+- **Look up copied text** (off by default): tick *Look up copied text when I switch to this window* on the window's first page, or in Settings ▸ *Capture*. Then copy something in any app and switch to GlossPop, and the result is already on its way. Text you are still typing is never replaced.
 
 ## Personal vocabulary (v1.1)
 
@@ -68,7 +76,7 @@ Settings ▸ *Sentences* ▸ **Sentence translation** decides who translates a s
 
 - **Instant first** (default) — an on-device translation appears at once, then your model's translation replaces it once it has caught up, and adds the analysis.
 - **Model only** — sentences go straight to your model, as before.
-- **Offline only** — sentences are translated on your Mac and never sent anywhere, unless you click **Other Wordings** on a sentence you typed in the look-up window, which sends that one to your model.
+- **Offline only** — sentences are translated on your Mac and never sent anywhere, unless you click **Other Wordings** on a sentence you looked up in the look-up field or the window, which sends that one to your model.
 
 **Instant engine** chooses the on-device translator:
 
@@ -97,6 +105,7 @@ When the endpoint is a cloud/relay host, the panel's footer is badged **“cloud
 - **Zero clipboard by default**, and the word/phrase path can run fully offline (macOS system dictionary). None of your selected text is ever sent to a cloud host until you configure one and confirm it once via **Check compatibility**; that check reads no selection, clipboard, history or vocabulary, sends only its disclosed built-in sample text and prompts, and never sends or assesses your custom prompts. Fetching the model list contacts the endpoint with the API key entered for that endpoint and sends no text. If an endpoint redirects to a different address (another host, port or scheme), GlossPop refuses to follow it, so neither your key nor your text reaches that address.
 - **On-device features stay on your Mac.** Pronunciation, the macOS instant engine and the local translation model send nothing over the network. The local model's `llama-server` listens on the loopback interface only and is protected by a random key created for each launch. GlossPop downloads the translation model only when you click **Download**, from Hugging Face or ModelScope; the request carries none of your text or settings. It never downloads executable code: `llama-server` ships inside the signed app.
 - **Cambridge Dictionary links.** The ↗ button opens the word or phrase on dictionary.cambridge.org in your browser, and only when you click it; GlossPop itself never contacts the site.
+- **Copied text** is looked up only if you turn that on. GlossPop then looks at the clipboard at the moment you switch to its window, never in the background, and never changes it. Copied text is treated like a selection, so depending on your settings it may be sent to your model. Items that password managers mark as private are not read at all, and addresses, file names, lone passwords and text that seems to hold a password or an access key are not looked up. That last check is a best effort: if you often copy secrets as plain text, leave the option off.
 - The optional Tier-2 “synthetic copy” fallback (for apps that don't expose selection, e.g. Safari/Electron) is **off by default**; when on, it restores your clipboard immediately.
 - By default, your selection isn't stored or logged. If you enable **Translation History**, selections and their available results are kept locally in plain text; explicitly saving a word or phrase also stores that selected term and its dictionary results in the local vocabulary.
 - Active vocabulary entries are kept locally in plain text and can be deleted individually, cleared together, or exported at any time. If GlossPop preserves a damaged vocabulary file during recovery, it shows the backup location so you can review or delete it in Finder.

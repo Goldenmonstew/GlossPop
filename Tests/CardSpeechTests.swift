@@ -197,6 +197,9 @@ final class CardSpeechTests: XCTestCase {
         let model = CardSpeechTestSupport.model()
         model.speech = speech
         let card = UUID()
+        model.beginCard(context: PanelRequestContext(
+            cardID: card, source: "Hello.", kind: .sentence, sourceLanguage: "en", targetLanguage: "zh-Hans"
+        ))
         speech.speak(CardSpeechRequest(id: .passage(card: card, side: .source), text: "Hello.", language: "en"))
         XCTAssertTrue(speech.isSpeaking(.passage(card: card, side: .source)))
         model.beginCard(context: nil)

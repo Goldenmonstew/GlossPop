@@ -1,3 +1,4 @@
+import Carbon
 import Foundation
 import ServiceManagement
 
@@ -17,6 +18,16 @@ enum LoginItem {
         guard canManageCurrentApp else { return false }
         let status = SMAppService.mainApp.status
         return status == .enabled || status == .requiresApproval
+    }
+
+    /// Whether the system opened GlossPop at login, when no window should come up. The launch event can be
+    /// read only during `applicationDidFinishLaunching`.
+    static var launchedTheApp: Bool { isLoginLaunch(NSAppleEventManager.shared().currentAppleEvent) }
+
+    static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventID == AEEventID(kAEOpenApplication) else { return false }
+        return event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+            == OSType(keyAELaunchedAsLogInItem)
     }
 
     // SMAppService.status alone cannot tell "the OS dropped the item" (major upgrades reset

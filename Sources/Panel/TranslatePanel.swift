@@ -75,6 +75,8 @@ final class PanelModel {
     /// Whether a long source line above the translation shows in full rather than its first lines.
     var sourceExpanded = false
     @ObservationIgnored private var runsCache = SentenceRunsCache()
+    /// The card whose speech this is; it outlives `context`, which a cancelled request clears first.
+    @ObservationIgnored private var speechCardID: UUID?
     private let maxTokenisedWords: Int
     /// Orders speech actions so a late word lookup cannot override a newer action.
     @ObservationIgnored var speechActions = SpeechActionGeneration()
@@ -112,6 +114,8 @@ final class PanelModel {
     /// Which accents the word card shows; injected so tests and rendering aids pass a fixed value.
     @ObservationIgnored var accentDisplay: () -> AccentDisplay
     var isWordCard: Bool { systemEntry != nil || quickTranslation != nil || aiState != .none }
+    /// A result, one on its way, or a message; false before the first request.
+    var hasContent: Bool { context != nil || !instant.isEmpty }
 
     /// Whether the system dictionary answered the selection with another entry's headword
     /// (e.g. "ordering" → "order").
@@ -274,9 +278,14 @@ final class PanelModel {
         )
     }
 
-    func stopCardSpeech() {
-        speech?.stop()
+    /// Stops what this card reads aloud, not what the other surface does: they share one voice.
+    func stopOwnSpeech() {
+        if let cardID = speechCardID, speech?.state.speakingID?.cardID == cardID { speech?.stop() }
         speechActions.invalidate()
+    }
+
+    func stopCardSpeech() {
+        stopOwnSpeech()
         passageSpans.clear()
     }
 
@@ -285,6 +294,7 @@ final class PanelModel {
         runsCache.clear()
         startedPassageText = nil
         self.context = context
+        speechCardID = context?.cardID
         instant = ""
         refined = ""
         subtitle = ""
@@ -366,11 +376,11 @@ final class PanelModel {
 // it doesn't steal focus and the source selection survives. Card updates in place via PanelModel;
 // dismiss monitors are transient (installed only while visible). The card grows DOWNWARD on streaming.
 @MainActor
-final class TranslatePanelController {
+final class TranslatePanelController: ResultSurface {
     let model = PanelModel()
     let speech: SpeechController<CardSpeechID>?
     var onDismiss: (() -> Void)?
-    var onOpenSettings: (() -> Void)?
+    var onAction: ((CardAction) -> Void)?
     var onResultEvent: ((ResultCardEvent) -> Void)?
     var speechSelfTestFrames: SpeechSelfTestFrameRecorder?
 
@@ -459,8 +469,7 @@ final class TranslatePanelController {
 
     func dismiss() {
         cancelStreamingRefresh()
-        speech?.stop()
-        model.speechActions.invalidate()
+        model.stopOwnSpeech()
         removeMonitors()
         panel?.orderOut(nil)
         onDismiss?()
@@ -479,7 +488,7 @@ final class TranslatePanelController {
                         backing: .buffered, defer: false)
         let host = NSHostingView(rootView: ResultCard(
             model: model,
-            onAction: { [weak self] action in self?.handleAction(action) },
+            onAction: { [weak self] action in self?.onAction?(action) },
             onResultEvent: { [weak self] event in self?.onResultEvent?(event) },
             speechSelfTestFrames: speechSelfTestFrames))
         PanelChrome.configure(p, hosting: host)
@@ -555,23 +564,6 @@ final class TranslatePanelController {
         return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     }
 
-    var onRunAIDictionary: (() -> Void)?
-    var onCompareWords: (() -> Void)?
-    var onFindWordings: (() -> Void)?
-
-    private func handleAction(_ action: CardAction) {
-        guard action != .none, action == model.action else { return }
-        switch action {
-        case .openAccessibility: AccessibilityPermission.openSettings()
-        case .openSettings: dismiss(); onOpenSettings?()
-        case .aiDictionary: onRunAIDictionary?()
-        case .compareWords: onCompareWords?()
-        case .findWordings: onFindWordings?()
-        case .openScreenRecording: dismiss(); ScreenTextCapture.openSettings()
-        case .none: break
-        }
-    }
-
     // MARK: - Transient dismiss monitors (Esc + outside click)
 
     private func installDismissMonitors() {
@@ -581,11 +573,19 @@ final class TranslatePanelController {
         let outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] _ in
             self?.dismiss()
         }
-        let localEsc = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            if event.keyCode == 53 { self?.dismiss(); return nil } // Esc when the panel itself is key
+        // GlossPop's own windows send theirs here instead; the card itself is a panel.
+        let ownWindowClick = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] event in
+            if let window = event.window, !(window is NSPanel) { self?.dismiss() }
             return event
         }
-        var collected: [Any] = [outsideClick, localEsc].compactMap { $0 }
+        let localEsc = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            // Esc while the card or one of GlossPop's windows has the keyboard, unless an input method wants it.
+            guard event.keyCode == 53, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
+                  (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return event }
+            self?.dismiss()
+            return nil
+        }
+        var collected: [Any] = [outsideClick, ownWindowClick, localEsc].compactMap { $0 }
         // Consuming Esc tap (panel stays non-key, so a passive global monitor couldn't swallow Esc).
         let tap = EscEventTap { [weak self] in self?.dismiss() }
         if tap.start() {
@@ -740,6 +740,7 @@ struct ResultCard: View {
 /// The scrolling part of the result card, separate so the rendering aids can draw it without a
 /// scroll view.
 struct ResultCardContent: View {
+    @Environment(\.cardStyle) private var cardStyle
     let model: PanelModel
     let onResultEvent: (ResultCardEvent) -> Void
 
@@ -769,7 +770,7 @@ struct ResultCardContent: View {
             }
         }
         .textSelection(.enabled)   // the WHOLE card is copyable, not a lucky subset
-        .frame(width: 332, alignment: .leading)
+        .cardWidth(cardStyle)
     }
 
     private func tokens(_ side: TokenisedSide) -> TokenisedTextView? {
@@ -794,26 +795,27 @@ struct ResultCardContent: View {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
                 if !model.compact {
-                    Text("Translating…").font(.callout).foregroundStyle(.secondary)
+                    Text("Translating…").font(cardStyle.callout).foregroundStyle(.secondary)
                 }
             }
         } else if !model.refined.isEmpty {
             if let translation {
                 translation
             } else {
-                Text(model.refined).font(.body).fixedSize(horizontal: false, vertical: true)
+                Text(model.refined).font(cardStyle.body).fixedSize(horizontal: false, vertical: true)
             }
             if !model.instant.isEmpty {
-                Text(model.instant).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(model.instant).font(cardStyle.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            Text(model.instant).font(.body).fixedSize(horizontal: false, vertical: true)
+            Text(model.instant).font(cardStyle.body).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
 /// Provenance line, spinner, card action and the result buttons.
 struct ResultCardFooter: View {
+    @Environment(\.cardStyle) private var cardStyle
     let model: PanelModel
     let onAction: (CardAction) -> Void
     let onResultEvent: (ResultCardEvent) -> Void
@@ -872,12 +874,12 @@ struct ResultCardFooter: View {
             HStack(spacing: 8) {
                 if let resultActionError = model.resultActionError {
                     Text(resultActionError.message)
-                        .font(.caption)
+                        .font(cardStyle.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if showSubtitle {
                     Text(model.subtitle)
-                        .font(.caption)
+                        .font(cardStyle.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -956,6 +958,7 @@ struct ResultCardFooter: View {
 // MARK: - Input-aware cards (M3.5)
 
 struct DictionaryCard: View {
+    @Environment(\.cardStyle) private var cardStyle
     let entry: DictionaryEntry
     var showsHeadword = true
     // Drop placeholder entries the model echoes from the schema (empty phrase+meaning rendered as a stray ":").
@@ -970,25 +973,25 @@ struct DictionaryCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if !sense.partOfSpeech.isEmpty {
-                            Text(sense.partOfSpeech).font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
+                            Text(sense.partOfSpeech).font(cardStyle.caption2).padding(.horizontal, 5).padding(.vertical, 1)
                                 .background(.quaternary, in: Capsule())
                         }
-                        Text(sense.translation).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(sense.translation).font(cardStyle.callout).fixedSize(horizontal: false, vertical: true)
                     }
                     // Only show the definition when it adds something beyond the translation (no duplicate line).
                     if !sense.definition.isEmpty, sense.definition != sense.translation {
-                        Text(sense.definition).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(sense.definition).font(cardStyle.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(Array(sense.examples.filter { !$0.source.isEmpty || !$0.target.isEmpty }.prefix(2).enumerated()), id: \.offset) { _, ex in
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text("·").font(.caption).foregroundStyle(.secondary)
+                            Text("·").font(cardStyle.caption).foregroundStyle(.secondary)
                             Text([ex.source, ex.target].filter { !$0.isEmpty }.joined(separator: " — "))
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .font(cardStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     if sense.synonyms.contains(where: { !$0.isEmpty }) {
                         Text("≈ " + sense.synonyms.filter { !$0.isEmpty }.joined(separator: ", "))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(cardStyle.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -996,7 +999,7 @@ struct DictionaryCard: View {
                 Divider()
                 ForEach(Array(idioms.enumerated()), id: \.offset) { _, idiom in
                     Text(keyValue(idiom.phrase, idiom.meaning))
-                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        .font(cardStyle.caption).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1006,6 +1009,7 @@ struct DictionaryCard: View {
 // Word/phrase: macOS system section (instant/offline) or quick on-device translation on top,
 // AI bilingual section below (loading→result/fail). The top section is NEVER replaced by AI.
 struct WordPhraseCard: View {
+    @Environment(\.cardStyle) private var cardStyle
     let model: PanelModel
     let onResultEvent: (ResultCardEvent) -> Void
 
@@ -1018,11 +1022,11 @@ struct WordPhraseCard: View {
             } else if let quick = model.quickTranslation {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(quick.text)
-                        .font(.body)
+                        .font(cardStyle.body)
                         .fixedSize(horizontal: false, vertical: true)
                     if !model.compact {
                         Text(quick.label)
-                            .font(.caption2)
+                            .font(cardStyle.caption2)
                             .foregroundStyle(.tertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1037,22 +1041,22 @@ struct WordPhraseCard: View {
                             ProgressView().controlSize(.mini)
                             if model.aiWaitingLong {
                                 Text("Still waiting for the AI dictionary…")
-                                    .font(.caption)
+                                    .font(cardStyle.caption)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             } else if !model.compact {   // Compact mode shows the spinner alone until the request runs long.
-                                Text("Loading the AI dictionary…").font(.caption).foregroundStyle(.secondary)
+                                Text("Loading the AI dictionary…").font(cardStyle.caption).foregroundStyle(.secondary)
                             }
                         }
                     case .failed:   // say WHY (未配置 / 失败 / 暂无结果), not a uniform shrug
                         Text(model.aiNote.isEmpty ? String(localized: "AI: no result") : model.aiNote)
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(cardStyle.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     case .done:
                         if let ai = model.aiEntry {
                             VStack(alignment: .leading, spacing: 6) {
                                 if hasTopSection, !model.compact {   // 简洁浮窗 hides the section label
-                                    Text("AI dictionary\(model.aiProvenance)").font(.caption2).foregroundStyle(.tertiary)
+                                    Text("AI dictionary\(model.aiProvenance)").font(cardStyle.caption2).foregroundStyle(.tertiary)
                                 }
                                 DictionaryCard(entry: ai, showsHeadword: model.showsAIHeadword)
                             }
@@ -1077,20 +1081,20 @@ private extension WordPhraseCard {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
                 if !model.compact {
-                    Text("Comparing words…").font(.caption).foregroundStyle(.secondary)
+                    Text("Comparing words…").font(cardStyle.caption).foregroundStyle(.secondary)
                 }
             }
         case .failed:
-            Text(model.comparisonNote).font(.caption).foregroundStyle(.secondary)
+            Text(model.comparisonNote).font(cardStyle.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         case .done:
             if let comparison = model.comparison, let cardID = model.context?.cardID {
                 VStack(alignment: .leading, spacing: 8) {
                     if !model.compact {
-                        Text("Which word to use\(model.comparisonProvenance)").font(.caption2).foregroundStyle(.tertiary)
+                        Text("Which word to use\(model.comparisonProvenance)").font(cardStyle.caption2).foregroundStyle(.tertiary)
                     }
                     ForEach(Array(comparison.notes.filter { !$0.isEmpty }.enumerated()), id: \.offset) { _, note in
-                        Text(note).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Text(note).font(cardStyle.callout).fixedSize(horizontal: false, vertical: true)
                     }
                     WordingList(
                         wordings: comparison.alternatives,
@@ -1105,6 +1109,7 @@ private extension WordPhraseCard {
 }
 
 struct SystemDictionaryCard: View {
+    @Environment(\.cardStyle) private var cardStyle
     let entry: SystemDictionary.Entry
     var showsHeadword = true
     var headwordPrefix = ""
@@ -1117,14 +1122,14 @@ struct SystemDictionaryCard: View {
                 )
             }
             if !entry.body.isEmpty {
-                Text(Self.styled(entry.body)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(Self.styled(entry.body, font: cardStyle.callout)).font(cardStyle.callout).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     /// Look Up-like hierarchy instead of one flat run: bold POS/section headers and sense markers,
     /// secondary-coloured example lines (classification lives in SystemDictionary — unit-tested).
-    private static func styled(_ body: String) -> AttributedString {
+    private static func styled(_ body: String, font: Font) -> AttributedString {
         var out = AttributedString()
         let lines = body.split(separator: "\n", omittingEmptySubsequences: false)
         for (i, sub) in lines.enumerated() {
@@ -1134,11 +1139,11 @@ struct SystemDictionaryCard: View {
             case .example:
                 a.foregroundColor = .secondary
             case .posHeader, .sectionHeader:
-                a.font = .callout.bold()
+                a.font = font.bold()
             case .sense:
                 let t = line.drop(while: { $0 == " " })
                 if let marker = t.split(separator: " ").first,
-                   let r = a.range(of: String(marker)) { a[r].font = .callout.bold() }
+                   let r = a.range(of: String(marker)) { a[r].font = font.bold() }
             case .plain:
                 break
             }
@@ -1191,6 +1196,7 @@ enum SentenceCardContent {
 // 直译 was dropped on user request: the streamed stage-1 translation is already on screen, and the
 // literal variant arrived late (with the syntax JSON) only to occupy a near-duplicate line.
 struct SentenceCard: View {
+    @Environment(\.cardStyle) private var cardStyle
     let analysis: SentenceAnalysis
     /// Tappable words in place of the plain translation, when the translation is the side read aloud.
     var translation: TokenisedTextView?
@@ -1199,23 +1205,23 @@ struct SentenceCard: View {
             if let translation {
                 translation
             } else {
-                Text(analysis.refinedTranslation).font(.body).fixedSize(horizontal: false, vertical: true)
+                Text(analysis.refinedTranslation).font(cardStyle.body).fixedSize(horizontal: false, vertical: true)
             }
             if !analysis.syntax.isEmpty {
                 Divider()
                 let s = analysis.syntax
                 if !s.subject.isEmpty || !s.predicate.isEmpty {
                     Text("S: \(s.subject)   V: \(s.predicate)\(s.objects.isEmpty ? "" : String(localized: "   O: ") + s.objects.joined(separator: ", "))")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(cardStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 let points = SentenceCardContent.displayedGrammarPoints(s.grammarPoints)
                 if !points.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {   // tight rows so the points read as one list
                         ForEach(Array(points.enumerated()), id: \.offset) { _, gp in
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                Text("·").font(.caption).foregroundStyle(.secondary)
+                                Text("·").font(cardStyle.caption).foregroundStyle(.secondary)
                                 Text(keyValue(gp.point, gp.explanation))
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    .font(cardStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
@@ -1231,7 +1237,7 @@ struct SentenceCard: View {
                 // material predictably, keeping the notes the quietest tier.
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                        Text(note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(note).font(cardStyle.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .opacity(0.7)
@@ -1243,6 +1249,7 @@ struct SentenceCard: View {
 
 /// Other ways to say the sentence, each with its tone, when to use it and its own copy button.
 struct WordingList: View {
+    @Environment(\.cardStyle) private var cardStyle
     let wordings: [Wording]
     let copied: String?
     let onCopy: (String) -> Void
@@ -1252,14 +1259,14 @@ struct WordingList: View {
             ForEach(Array(wordings.enumerated()), id: \.offset) { _, wording in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(wording.text).font(.body).fixedSize(horizontal: false, vertical: true)
+                        Text(wording.text).font(cardStyle.body).fixedSize(horizontal: false, vertical: true)
                         let detail = keyValue(wording.register, wording.usage)
                         if !detail.isEmpty {
-                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                            Text(detail).font(cardStyle.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if !wording.example.isEmpty {
-                            Text(wording.example).font(.callout).foregroundStyle(.secondary)
+                            Text(wording.example).font(cardStyle.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -1268,7 +1275,7 @@ struct WordingList: View {
                         onCopy(wording.text)
                     } label: {
                         Image(systemName: copied == wording.text ? "checkmark" : "doc.on.doc")
-                            .font(.callout)
+                            .font(cardStyle.callout)
                             .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
                     }

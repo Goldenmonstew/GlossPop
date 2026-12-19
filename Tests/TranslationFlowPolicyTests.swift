@@ -1313,8 +1313,8 @@ final class SentenceInstantStageTests: XCTestCase {
     private func makeStreamingStage(
         clock: ManualInstantClock,
         sleepUntil: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
-        onSnapshot: @escaping @MainActor (AppDelegate.SentenceInstantStage) -> Void
-    ) -> (AppDelegate.SentenceInstantStage, StageEvents.Continuation) {
+        onSnapshot: @escaping @MainActor (SentenceInstantStage) -> Void
+    ) -> (SentenceInstantStage, StageEvents.Continuation) {
         let (events, send) = StageEvents.makeStream()
         let complete = Self.complete
         let translator = StubInstantTranslator { onEvent in
@@ -1344,13 +1344,13 @@ final class SentenceInstantStageTests: XCTestCase {
         mode: SentenceTranslationMode, translator: any InstantSentenceTranslating,
         clock: ManualInstantClock, startedAt: ContinuousClock.Instant,
         sleepUntil: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
-        onSnapshot: @escaping @MainActor (AppDelegate.SentenceInstantStage) -> Void = { _ in }
-    ) -> AppDelegate.SentenceInstantStage {
+        onSnapshot: @escaping @MainActor (SentenceInstantStage) -> Void = { _ in }
+    ) -> SentenceInstantStage {
         let context = PanelRequestContext(
             cardID: UUID(), source: "The train will arrive soon.", kind: .sentence,
             sourceLanguage: "auto", targetLanguage: "fr"
         )
-        return AppDelegate.SentenceInstantStage(
+        return SentenceInstantStage(
             id: 1, context: context, plan: SentenceTranslationPolicy.plan(mode: mode),
             request: .init(text: context.source, sourceLanguage: nil, targetCode: context.targetLanguage),
             engine: .localModel, translator: translator, deadline: startedAt.advanced(by: .seconds(10)),
@@ -1369,7 +1369,7 @@ final class SentenceInstantStageTests: XCTestCase {
         expectsModel: Bool, translator: any SystemSentenceTranslating,
         deadline: ContinuousClock.Instant,
         sleepUntil: @escaping @Sendable (ContinuousClock.Instant) async throws -> Void
-    ) -> AppDelegate.SentenceInstantStage {
+    ) -> SentenceInstantStage {
         let context = PanelRequestContext(
             cardID: UUID(), source: "The train will arrive soon.", kind: .sentence,
             sourceLanguage: "en", targetLanguage: "fr"
@@ -1377,7 +1377,7 @@ final class SentenceInstantStageTests: XCTestCase {
         let request = InstantSentenceRequest(
             text: context.source, sourceLanguage: Locale.Language(identifier: "en"), targetCode: "fr"
         )
-        return AppDelegate.SentenceInstantStage(
+        return SentenceInstantStage(
             id: 1, context: context, plan: expectsModel ? .concurrent : .instantOnly,
             request: request, engine: .macOS,
             translator: SystemInstantSentenceEngine(translator: translator, firstLanguage: "fr", secondLanguage: "en"),

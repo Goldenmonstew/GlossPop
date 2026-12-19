@@ -358,6 +358,8 @@ private struct SettingsView: View {
     @State private var customSystemPrompt: String
     @State private var customUserPrompt: String
     @State private var syntheticCopy: Bool
+    /// Shared live with the window, which offers the same switch.
+    @AppStorage(CopiedTextConfig.key) private var looksUpCopiedText = false
     @State private var firstLang: String
     @State private var secondLang: String
     @State private var speechAccent: EnglishAccent
@@ -666,6 +668,13 @@ private struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Copy fallback for apps that hide their selection")
                     Text("Normally the selection is read directly and the clipboard is never touched; for the few apps that block this (e.g. Safari), the selection is copied and your clipboard is restored immediately.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Toggle(isOn: isDemo ? .constant(false) : $looksUpCopiedText) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Look up copied text when I switch to the GlossPop window")
+                    Text(CopiedTextConfig.explanation)
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

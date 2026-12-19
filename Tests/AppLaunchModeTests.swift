@@ -303,6 +303,21 @@ final class AppLaunchModeTests: XCTestCase {
         XCTAssertFalse(normal.refusesTokenLayoutMeasurement)
     }
 
+    func testDemoWindowIsIsolatedAndItsSnapshotNeedsAPath() {
+        let empty = AppLaunchMode(arguments: ["GlossPop", "--demo-window"])
+        XCTAssertEqual(empty.demoWindow, "")
+        XCTAssertTrue(empty.isDemo)
+        let filled = AppLaunchMode(arguments: ["GlossPop", "--demo-window", "hedge", "--window-snapshot", "w.png"])
+        XCTAssertEqual(filled.demoWindow, "hedge")
+        XCTAssertEqual(filled.windowSnapshotPath, "w.png")
+        XCTAssertNil(filled.windowSnapshotError)
+        XCTAssertFalse(filled.allowsAIWordLookup)
+        XCTAssertEqual(filled.sentenceTranslationPlan(saved: .modelOnly), .instantOnly)
+        XCTAssertNil(AppLaunchMode(arguments: ["GlossPop"]).demoWindow)
+        XCTAssertNotNil(AppLaunchMode(arguments: ["GlossPop", "--demo-window", "--window-snapshot"]).windowSnapshotError)
+        XCTAssertNotNil(AppLaunchMode(arguments: ["GlossPop", "--window-snapshot", "w.png"]).windowSnapshotError)
+    }
+
     func testTokenLayoutMeasurementRefusesAMissingBlankOrFlagLikeDirectory() {
         for arguments in [[], [""], [" \t"], ["--dark"], ["-"]] {
             let launch = AppLaunchMode(arguments: ["GlossPop", "--measure-token-layout"] + arguments)

@@ -98,6 +98,11 @@ enum LookUpSuggestions {
             .prefix(limit).map { LookUpSuggestion(text: $0, kind: .recent) }
     }
 
+    /// The same for the window's sidebar, which has room for more and for passages, one line each.
+    static func sidebarRecents(typed: [String], history: [String]) -> [LookUpSuggestion] {
+        unique(typed + history, besides: "").map { LookUpSuggestion(text: $0, kind: .recent) }
+    }
+
     /// The reader's languages that have words to complete letter by letter.
     static func spellingLanguages(first: String, second: String) -> [String] {
         var languages: [String] = []

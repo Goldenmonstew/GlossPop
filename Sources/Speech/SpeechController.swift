@@ -277,10 +277,14 @@ final class NotificationObservation: @unchecked Sendable {
     private let token: any NSObjectProtocol
 
     @MainActor
-    init(center: NotificationCenter, name: Notification.Name, handler: @escaping @MainActor () -> Void) {
+    init(
+        center: NotificationCenter, name: Notification.Name, queue: OperationQueue? = .main,
+        handler: @escaping @MainActor () -> Void
+    ) {
         self.center = center
-        // The voice-change notification may be posted on any thread; the main queue makes it safe.
-        token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
+        // The voice-change notification may be posted on any thread; the main queue makes it safe. Without a
+        // queue the handler runs while the notification is being posted, which must be on the main thread.
+        token = center.addObserver(forName: name, object: nil, queue: queue) { _ in
             MainActor.assumeIsolated { handler() }
         }
     }

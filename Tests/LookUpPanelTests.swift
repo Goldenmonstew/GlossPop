@@ -20,12 +20,12 @@ final class LookUpPanelTests: XCTestCase {
     override func setUp() async throws {
         lookedUp = []; closed = 0; edits = 0
         controller = LookUpPanelController()
-        controller.suggestionSource = NoSuggestions()
-        controller.languages = { ["en"] }
-        controller.recents = { [LookUpSuggestion(text: "尴尬", kind: .recent)] }
-        controller.onSubmit = { [unowned self] in lookedUp.append($0) }
+        controller.input.suggestionSource = NoSuggestions()
+        controller.input.languages = { ["en"] }
+        controller.input.recents = { [LookUpSuggestion(text: "尴尬", kind: .recent)] }
+        controller.input.onSubmit = { [unowned self] in lookedUp.append($0) }
         controller.onClose = { [unowned self] in closed += 1 }
-        controller.onEdit = { [unowned self] in edits += 1 }
+        controller.input.onEdit = { [unowned self] in edits += 1 }
         controller.show(takesKeyboard: false)
         try await settle()
     }
@@ -60,12 +60,12 @@ final class LookUpPanelTests: XCTestCase {
 
     func testReturnLooksUpTheTypedText() async throws {
         try await type("awk")
-        XCTAssertEqual(controller.model.suggestions.map(\.text), ["awkward", "awkwardly"])
+        XCTAssertEqual(controller.input.model.suggestions.map(\.text), ["awkward", "awkwardly"])
         try pressReturn()
         try await settle()
         XCTAssertEqual(lookedUp, ["awk"])
-        XCTAssertEqual(controller.model.text, "awk", "Return must not add a line break")
-        XCTAssertTrue(controller.model.suggestions.isEmpty)
+        XCTAssertEqual(controller.input.model.text, "awk", "Return must not add a line break")
+        XCTAssertTrue(controller.input.model.suggestions.isEmpty)
     }
 
     func testArrowThenReturnLooksUpTheSuggestion() async throws {
@@ -76,7 +76,7 @@ final class LookUpPanelTests: XCTestCase {
         try await settle()
         XCTAssertEqual(lookedUp, ["awkwardly"])
         XCTAssertEqual(try editor().string, "awkwardly")
-        XCTAssertTrue(controller.model.suggestions.isEmpty, "filling the field in is not typing")
+        XCTAssertTrue(controller.input.model.suggestions.isEmpty, "filling the field in is not typing")
         let editsBefore = edits
         try await type("s")
         XCTAssertEqual(edits, editsBefore + 1, "typing on removes the old card")
@@ -84,7 +84,7 @@ final class LookUpPanelTests: XCTestCase {
 
     func testDownInAnEmptyFieldChoosesARecentLookUp() async throws {
         try pressDown()
-        XCTAssertEqual(controller.model.suggestions.map(\.kind), [.recent])
+        XCTAssertEqual(controller.input.model.suggestions.map(\.kind), [.recent])
         try pressDown()
         try pressReturn()
         try await settle()
@@ -96,10 +96,10 @@ final class LookUpPanelTests: XCTestCase {
                                    replacementRange: NSRange(location: NSNotFound, length: 0))
         try await settle()
         XCTAssertTrue(try editor().hasMarkedText())
-        XCTAssertTrue(controller.model.suggestions.isEmpty, "pinyin letters get no suggestions")
+        XCTAssertTrue(controller.input.model.suggestions.isEmpty, "pinyin letters get no suggestions")
         try pressDown()
-        XCTAssertTrue(controller.model.suggestions.isEmpty)
-        controller.submit()
+        XCTAssertTrue(controller.input.model.suggestions.isEmpty)
+        controller.input.submit()
         try pressEscape()
         XCTAssertEqual(lookedUp, [])
         XCTAssertEqual(closed, 0, "Esc cancels the composition, not the window")
@@ -116,6 +116,6 @@ final class LookUpPanelTests: XCTestCase {
         try pressEscape()
         XCTAssertEqual(closed, 1)
         XCTAssertFalse(controller.isVisible)
-        XCTAssertEqual(controller.model.text, "awk", "the text is kept for the next time")
+        XCTAssertEqual(controller.input.model.text, "awk", "the text is kept for the next time")
     }
 }

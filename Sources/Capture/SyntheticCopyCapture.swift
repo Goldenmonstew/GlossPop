@@ -6,6 +6,8 @@ import AppKit
 @MainActor
 enum SyntheticCopyCapture {
     private static var inProgress = false   // single-flight: reject reentrancy
+    /// Told when the clipboard had to be restored a second time, with the change count the first time left.
+    static var onLateRestore: ((Int) -> Void)?
 
     static func capture(timeout: TimeInterval = 0.4) -> String? {
         guard !inProgress else { return nil }
@@ -36,7 +38,9 @@ enum SyntheticCopyCapture {
     private static func scheduleLateRestore(_ saved: [[NSPasteboard.PasteboardType: Data]], afterRestoreCount: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             let pb = NSPasteboard.general
-            if pb.changeCount != afterRestoreCount { restore(saved, to: pb) } // a late write happened → undo it
+            guard pb.changeCount != afterRestoreCount else { return }
+            restore(saved, to: pb)   // a late write happened → undo it
+            onLateRestore?(afterRestoreCount)
         }
     }
 

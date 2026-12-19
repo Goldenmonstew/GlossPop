@@ -16,7 +16,14 @@ enum TextCapture {
     // Bound synchronous queries on the main thread when the focused app is unresponsive.
     private static let messagingTimeout: Float = 1
 
+    /// GlossPop's own window while the user works in it; the card and the look-up field are panels.
+    static var ownWindow: NSWindow? {
+        guard NSApp.isActive, let window = NSApp.keyWindow, !(window is NSPanel) else { return nil }
+        return window
+    }
+
     static func capture() -> CaptureResult {
+        if let ownWindow { return selection(in: ownWindow).map { .text($0, synthetic: false) } ?? .empty }
         guard AXIsProcessTrusted() else { return .accessibilityDenied }
 
         let selfPID = ProcessInfo.processInfo.processIdentifier
@@ -50,6 +57,27 @@ enum TextCapture {
         default:
             return tier2Fallback()             // Safari/Electron/secure: AX has no selected text → try Tier-2
         }
+    }
+
+    /// The selection in one of GlossPop's own windows, asked of the view that has it, as the Services menu
+    /// does. An Accessibility request would be waiting for the thread that makes it. The text travels on a
+    /// pasteboard of its own, so the clipboard is not involved.
+    static func selection(in window: NSWindow) -> String? {
+        let text: String?
+        if let editor = window.firstResponder as? NSTextView {
+            // A password field refuses to copy.
+            let copy = NSMenuItem(title: "", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+            text = editor.validateUserInterfaceItem(copy)
+                ? (editor.string as NSString).substring(with: editor.selectedRange()) : nil
+        } else {
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            let view = window.firstResponder?.validRequestor(forSendType: .string, returnType: nil)
+                as? NSServicesMenuRequestor
+            text = view?.writeSelection?(to: pasteboard, types: [.string]) == true
+                ? pasteboard.string(forType: .string) : nil
+        }
+        return text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     }
 
     /// Opt-in synthetic-⌘C fallback (clipboard fully restored). Default stays .unreadable (zero clipboard).

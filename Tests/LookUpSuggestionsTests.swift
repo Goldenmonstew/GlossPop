@@ -94,16 +94,24 @@ final class LookUpSuggestionsTests: XCTestCase {
     func testChoosingASuggestionLooksItUpAndClosesTheList() {
         let controller = LookUpPanelController()
         var looked: [String] = []
-        controller.onSubmit = { looked.append($0) }
-        controller.model.text = "awk"
-        controller.model.show([LookUpSuggestion(text: "awkward", kind: .completion)])
-        controller.submit()
-        controller.model.show([LookUpSuggestion(text: "awkwardly", kind: .completion)])
-        controller.model.moveSelection(by: 1)
-        controller.submit()
+        controller.input.onSubmit = { looked.append($0) }
+        controller.input.model.text = "awk"
+        controller.input.model.show([LookUpSuggestion(text: "awkward", kind: .completion)])
+        controller.input.submit()
+        controller.input.model.show([LookUpSuggestion(text: "awkwardly", kind: .completion)])
+        controller.input.model.moveSelection(by: 1)
+        controller.input.submit()
         XCTAssertEqual(looked, ["awk", "awkwardly"])
-        XCTAssertEqual(controller.model.text, "awkwardly")
-        XCTAssertTrue(controller.model.suggestions.isEmpty)
+        XCTAssertEqual(controller.input.model.text, "awkwardly")
+        XCTAssertTrue(controller.input.model.suggestions.isEmpty)
+    }
+
+    func testTheSidebarListsPassagesTooAndMoreOfThem() {
+        let history = (1...30).map { "word \($0)" } + ["two\nlines", "WORD 1"]
+        let listed = LookUpSuggestions.sidebarRecents(typed: ["word 3", "new"], history: history).map(\.text)
+        XCTAssertEqual(listed.prefix(3), ["word 3", "new", "word 1"])
+        XCTAssertEqual(listed.last, "two\nlines")
+        XCTAssertEqual(listed.count, 32)
     }
 
     func testPinyinIsDroppedFromHeadwords() {

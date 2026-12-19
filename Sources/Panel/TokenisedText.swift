@@ -249,6 +249,7 @@ struct TokenisedTextView: View {
     var onToggleCollapse: () -> Void = {}
 
     @Environment(\.recordTokenHighlight) private var recordTokenHighlight
+    @Environment(\.cardStyle) private var cardStyle
 
     private var baseStyle: HierarchicalShapeStyle { style == .source ? .secondary : .primary }
 
@@ -282,11 +283,11 @@ struct TokenisedTextView: View {
                         .layoutValue(key: TokenFlowLayout.RoleKey.self, value: .toggle)
                 }
             }
-            .font(style == .source ? .callout : .body)
+            .font(style == .source ? cardStyle.callout : cardStyle.body)
             .textSelection(.disabled)
             .recordSpeechSelfTestFrame(side.side == .source ? .sourceLine : nil)
             if let caption {
-                Text(caption).font(.caption).foregroundStyle(.secondary)
+                Text(caption).font(cardStyle.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .recordSpeechSelfTestFrame(.caption)
             }
