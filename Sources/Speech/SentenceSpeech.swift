@@ -181,7 +181,8 @@ enum SentenceSpeech {
     }
 
     /// The reading of `word` in its sentence: the group chosen from context, whose
-    /// transcription comes from `HeadwordReadings.transcription`; otherwise the spelling is read, and
+    /// transcription comes from `HeadwordReadings.transcription`; a letter or symbol the dictionary files
+    /// under its English name, read by that name's single reading; otherwise the spelling is read, and
     /// the caption still prints the transcription when the dictionary has exactly one reading of the
     /// word itself.
     static func reading(word: String, context: TokenContext, accent: EnglishAccent) -> TokenReading {
@@ -195,11 +196,27 @@ enum SentenceSpeech {
                 printed: printed(group, accent: accent)
             )
         }
-        if groups.count == 1, let headword = context.headword,
-           word.compare(headword, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame {
-            return TokenReading(word: word, label: nil, transcription: nil, printed: printed(groups[0], accent: accent))
+        if groups.count == 1, let headword = context.headword {
+            if word.compare(headword, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame {
+                return TokenReading(word: word, label: nil, transcription: nil, printed: printed(groups[0], accent: accent))
+            }
+            // Left to the voice, "μ" comes out as "Greek letter mu".
+            if isNamedSymbol(word, headword: headword) {
+                return TokenReading(
+                    word: word, label: nil,
+                    transcription: HeadwordReadings.buttonTranscription(groups: groups, group: 0, accent: accent),
+                    printed: printed(groups[0], accent: accent)
+                )
+            }
         }
         return TokenReading(word: word, label: nil, transcription: nil, printed: nil)
+    }
+
+    /// A Greek letter standing on its own in English text, as in a formula, whose headword is its English
+    /// name ("μ" under "mu", "Ω" under "ohm").
+    static func isNamedSymbol(_ word: String, headword: String) -> Bool {
+        GreekLetterName.reading(of: word) != nil
+            && InputClassifier.isLatinScript(headword) && headword.allSatisfy(\.isLetter)
     }
 
     /// The transcriptions of `accent` in a group, else its accent-less ones, else the other accent's.
@@ -274,22 +291,43 @@ enum SentenceSpeech {
 }
 
 extension TokenContext {
-    /// The entry's headword and readings, and the sentence context that may choose a group.
-    /// Blocking dictionary and tagger work; call it off the main actor.
+    /// The entry's headword and readings, and the sentence context that may choose a group. A lone Greek
+    /// letter is read by its English name (`GreekLetterName`), a place by its own (`PlaceNameReading`), and a
+    /// form in -s with its ending (`WrittenForm`). Blocking dictionary and tagger work; call it off the main actor.
     static func lookUp(run: SentenceRun, in text: String, language: String) -> TokenContext {
-        let entry = SystemDictionary.lookup(run.text)
-        let groups = entry == nil ? [] : SystemDictionary.pronunciationGroups(for: run.text)
+        if let letter = GreekLetterName.reading(of: run.text) {
+            return TokenContext(partOfSpeech: nil, headword: letter.name, groups: [letter.group])
+        }
+        if let place = PlaceNameReading.groups(for: run, in: text, language: language) {
+            return TokenContext(partOfSpeech: "noun", headword: run.text, groups: place)
+        }
+        return make(run: run, in: text, language: language, form: WrittenForm.lookUp(run.text))
+    }
+
+    /// The same once the word has been looked up; `form` is nil without an entry.
+    static func make(run: SentenceRun, in text: String, language: String, form: WrittenForm?) -> TokenContext {
         let (tags, cues) = ReadingInContext.taggedContext(
-            of: run.range, in: text, language: language, includeCues: groups.count > 1
+            of: run.range, in: text, language: language, includeCues: (form?.groups.count ?? 0) > 1
         )
-        guard let entry else {
+        guard let form else {
             return TokenContext(partOfSpeech: tags.partOfSpeech, headword: nil, groups: [])
         }
-        return TokenContext(
-            partOfSpeech: ReadingInContext.choosesReading(tags, headword: entry.headword) ? tags.partOfSpeech : nil,
-            headword: entry.headword,
-            groups: groups,
+        if form.isFormInS {
+            return TokenContext(
+                partOfSpeech: cues.flatMap { ReadingInContext.partOfSpeechOfFormInS(tags, cues: $0) },
+                headword: form.headword, groups: form.groups
+            )
+        }
+        let isDoubtful = cues.map(ReadingInContext.isLabelDoubtful) ?? false
+        var context = TokenContext(
+            partOfSpeech: !isDoubtful && ReadingInContext.choosesReading(tags, headword: form.headword) ? tags.partOfSpeech : nil,
+            headword: form.headword,
+            groups: form.groups,
             cues: cues
         )
+        if let cues, ReadingInContext.isCertainlyNoun(cues), let chosen = context.group(for: run.text) {
+            context.groups = ReadingInContext.groups(form.groups, toldApartFrom: chosen)
+        }
+        return context
     }
 }

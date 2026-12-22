@@ -412,6 +412,26 @@ final class SpeechControllerTests: XCTestCase {
         XCTAssertEqual(text[range], "colour")
     }
 
+    func testExpectedBehaviourSymbolsAreSpokenAsWordsAndHighlightedAsSymbols() async {
+        let controller = await makeController()
+        let text = " Add 2 µg of the μ sample."
+        let mu = text.range(of: "μ")!
+        controller.speak(SpeechRequest(id: sentence, text: text, language: "en", spans: [
+            SpeechTranscriptionSpan(range: mu, transcription: "mjuː"),
+        ]))
+        let utterance = fake.last!.utterance
+        XCTAssertEqual(utterance.speechString, "Add 2 micrograms of the mu sample.")
+        let spoken = utterance.speechString as NSString
+        fake.send(.willSpeak(fake.last!.token, spoken.range(of: "micrograms")))
+        guard case .speaking(_, let unit?) = controller.state else { return XCTFail("no range") }
+        XCTAssertEqual(text[unit], "µg")
+        fake.send(.willSpeak(fake.last!.token, spoken.range(of: "sample")))
+        guard case .speaking(_, let word?) = controller.state else { return XCTFail("no range") }
+        XCTAssertEqual(text[word], "sample")
+        controller.speak(request(sentence, "小于0.5的μ值", "zh-Hans"))
+        XCTAssertEqual(fake.last!.utterance.speechString, "小于0.5的缪值")
+    }
+
     func testExpectedBehaviourRangesMapCJKAndNonBMPCharacters() async {
         let controller = await makeController()
         let text = "𠮷野家的会议🙂很长"

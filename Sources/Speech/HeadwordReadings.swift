@@ -43,10 +43,11 @@ enum HeadwordReadings {
         return isLatinWord(headword) || (likelyLanguage.map(isEnglish) == true && InputClassifier.isLatinScript(headword))
     }
 
-    /// The language the headword is read in, or nil when it cannot be told. A confidently detected
-    /// source wins; for undetected text the presence of IPA groups means English, otherwise the
-    /// script decides.
+    /// The language the headword is read in, or nil when it cannot be told. A lone Greek letter or a unit such
+    /// as "µm" is read by its English name; otherwise a confidently detected source wins; for undetected text
+    /// the presence of IPA groups means English, otherwise the script decides.
     static func language(sourceLanguage: String, headword: String, groups: [PronunciationGroup]) -> String? {
+        if GreekLetterName.reading(of: headword) != nil || SpokenForm.isUnit(headword) { return "en" }
         if sourceLanguage != "auto", !sourceLanguage.isEmpty { return sourceLanguage }
         if !groups.isEmpty || isLatinWord(headword) { return "en" }
         var hasHan = false

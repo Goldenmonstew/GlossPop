@@ -114,6 +114,16 @@ final class InputClassifierTests: XCTestCase {
         XCTAssertEqual(InputClassifier.classify("今日はいい天気ですね。", first: "en", second: "zh-Hans").sourceCode, "ja")
     }
 
+    /// To the recogniser "'til" is Danish and "'cos" Catalan, and "'til" has no entry that would say otherwise.
+    func testAnEnglishWordWithoutItsFirstSyllableIsEnglish() {
+        for text in ["'til", "’til", "'cos", "'cause", "'em"] {
+            let classified = InputClassifier.classify(text, first: "zh-Hans", second: "en")
+            XCTAssertEqual(classified.sourceCode, "en", text)
+            XCTAssertTrue(classified.confident, text)
+        }
+        XCTAssertEqual(InputClassifier.classify("l'eau", first: "zh-Hans", second: "en").sourceCode, "fr")
+    }
+
     // MARK: Decision on given hypotheses
 
     private let chineseAndEnglish: Set<NLLanguage> = [.simplifiedChinese, .traditionalChinese, .english]
@@ -227,4 +237,73 @@ final class InputClassifierTests: XCTestCase {
         XCTAssertNil(digits.unconfidentGuess)
         XCTAssertEqual(digits.sourceCode, "en")
     }
+
+    func testAShortTextTheDictionaryKnowsAsOneTermIsAPhrase() {
+        let terms: Set<String> = ["give up", "check-in", "call it a day", "look forward to"]
+        for text in terms {
+            let classified = InputClassifier.classify(text, first: "en", second: "zh-Hans")
+            XCTAssertEqual(classified.kind, .sentence, text)
+            let promoted = InputClassifier.promotingDictionaryTerm(classified, text: text, isTerm: terms.contains)
+            XCTAssertEqual(promoted.kind, .phrase, text)
+            XCTAssertEqual(promoted.sourceCode, classified.sourceCode, text)
+            XCTAssertEqual(promoted.confident, classified.confident, text)
+        }
+        let unknown = InputClassifier.classify("Come here", first: "en", second: "zh-Hans")
+        XCTAssertEqual(InputClassifier.promotingDictionaryTerm(unknown, text: "Come here", isTerm: terms.contains).kind, .sentence)
+    }
+
+    /// "睡着" is a sentence to the classifier, for the verb in it.
+    func testAShortChineseTextTheDictionaryKnowsAsOneTermIsAPhrase() {
+        let classified = InputClassifier.classify("睡着", first: "en", second: "zh-Hans")
+        XCTAssertEqual(classified.kind, .sentence)
+        let promoted = InputClassifier.promotingDictionaryTerm(classified, text: "睡着", isTerm: { $0 == "睡着" })
+        XCTAssertEqual(promoted.kind, .phrase)
+        XCTAssertEqual(promoted.sourceCode, classified.sourceCode)
+        XCTAssertEqual(promoted.confident, classified.confident)
+
+        for text in ["请勿停车", "我走了"] {
+            let unknown = InputClassifier.classify(text, first: "en", second: "zh-Hans")
+            XCTAssertEqual(InputClassifier.promotingDictionaryTerm(unknown, text: text, isTerm: { $0 == "睡着" }).kind, unknown.kind, text)
+        }
+        // Punctuation, length and letters of another script make it a sentence, whatever the dictionary says.
+        for text in ["睡着。", "他睡着了吗？", "睡着，醒来", "他每天晚上都睡着了", "睡着 OK 吗"] {
+            let sentence = InputClassifier.classify(text, first: "en", second: "zh-Hans")
+            XCTAssertEqual(sentence.kind, .sentence, text)
+            XCTAssertEqual(InputClassifier.promotingDictionaryTerm(sentence, text: text, isTerm: { _ in true }).kind, .sentence, text)
+        }
+    }
+
+    func testADottedAbbreviationOnItsOwnIsAWord() {
+        let terms: Set<String> = ["e.g.", "i.e.", "a.m.", "p.m.", "E.g.", "P.S.", "9 a.m.", "e.g. this", "Stop."]
+        for text in ["e.g.", "i.e.", "a.m.", "p.m.", "E.g.", " e.g. ", "P.S."] {
+            XCTAssertEqual(InputClassifier.classify(text, first: "en", second: "zh-Hans", isTerm: terms.contains).kind, .word, text)
+        }
+        for text in ["9 a.m.", "e.g. this", "U.S.", "d.h.", "He left at 9 a.m.", "x.y"] {
+            XCTAssertEqual(InputClassifier.classify(text, first: "en", second: "zh-Hans", isTerm: terms.contains).kind, .sentence, text)
+        }
+    }
+
+    /// The Mac's own dictionaries.
+    func testTheSystemDictionaryKnowsTheseTerms() throws {
+        try XCTSkipUnless(SystemDictionary.isTerm("睡着") && SystemDictionary.isTerm("e.g."), "No Chinese and English dictionary on this Mac.")
+        func kind(_ text: String) -> InputKind {
+            InputClassifier.promotingDictionaryTerm(
+                InputClassifier.classify(text, first: "en", second: "zh-Hans"), text: text, isTerm: SystemDictionary.isTerm
+            ).kind
+        }
+        XCTAssertEqual(kind("睡着"), .phrase)
+        XCTAssertEqual(kind("请勿停车"), .sentence)
+        for text in ["e.g.", "i.e.", "a.m.", "p.m."] { XCTAssertEqual(kind(text), .word, text) }
+    }
+
+    func testOnlyAShortTextWithoutSentencePunctuationIsPromoted() {
+        for text in ["Give up now.", "请勿停车。", "do not ever give up on the things you love", "Stop!\nGo"] {
+            let classified = InputClassifier.classify(text, first: "en", second: "zh-Hans")
+            XCTAssertEqual(InputClassifier.promotingDictionaryTerm(classified, text: text, isTerm: { _ in true }).kind,
+                           classified.kind, text)
+        }
+        let word = InputClassifier.classify("hedge", first: "en", second: "zh-Hans")
+        XCTAssertEqual(InputClassifier.promotingDictionaryTerm(word, text: "hedge", isTerm: { _ in true }).kind, .word)
+    }
 }
+

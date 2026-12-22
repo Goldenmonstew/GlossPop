@@ -92,6 +92,8 @@ final class SpeechController<ID: Hashable & Sendable> {
         let id: ID
         let text: String
         let spoken: Substring
+        /// What the voice was given for `spoken`.
+        let form: SpokenForm
         let carriesTranscription: Bool
     }
 
@@ -165,19 +167,23 @@ final class SpeechController<ID: Hashable & Sendable> {
             return false
         }
         let wholeText = request.transcription?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let form = SpokenForm(of: String(spoken), language: request.language)
+        let spans = wholeText ? [] : SpeechText.utteranceSpans(request.spans, spoken: spoken, in: request.text)
         let utterance = makeUtterance(SpeechUtteranceInput(
-            text: String(spoken),
+            text: form.text,
             transcription: request.transcription,
             accent: accent,
             voice: voice,
             trustsTranscriptions: calibrator.trustsTranscriptions(for: voice),
-            spans: wholeText ? [] : SpeechText.utteranceSpans(request.spans, spoken: spoken, in: request.text)
+            spans: spans.compactMap { span in
+                form.spokenRange(ofSource: span.range).map { SpeechUtteranceSpan(range: $0, transcription: span.transcription) }
+            }
         ))
         resolved.bind(utterance)
         utterance.rate = SpeechRate.utteranceRate(for: settings.rate)
         nextToken &+= 1
         let token = nextToken
-        current = Current(token: token, id: request.id, text: request.text, spoken: spoken,
+        current = Current(token: token, id: request.id, text: request.text, spoken: spoken, form: form,
                           carriesTranscription: SpeechUtteranceFactory.carriesTranscription(utterance))
         state = .speaking(id: request.id, range: nil)
         synthesiser.speak(utterance, voice: voice, token: token)
@@ -262,7 +268,7 @@ final class SpeechController<ID: Hashable & Sendable> {
         case .started:
             break
         case .willSpeak(_, let reported):
-            let range = SpeechText.range(of: reported, spoken: current.spoken, in: current.text)
+            let range = SpeechText.range(of: current.form.sourceRange(ofSpoken: reported), spoken: current.spoken, in: current.text)
             state = .speaking(id: current.id, range: range)
         case .finished, .cancelled:
             self.current = nil

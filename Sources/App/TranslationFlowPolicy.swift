@@ -36,6 +36,34 @@ struct InstantSentenceProgress: Sendable {
 
 /// Decisions of the capture → translate flow, kept free of UI state so they can be tested directly.
 enum TranslationFlowPolicy {
+    /// Whether `text` is written in the script of `language` (a code such as "zh-Hans" or "en"), as a
+    /// translation into it must be. A model asked for Chinese that answers in English ("hel" → "help")
+    /// has not translated. Languages without a known script pass.
+    static func isWritten(_ text: String, in language: String) -> Bool {
+        guard let code = Locale.Language(identifier: language).languageCode?.identifier.lowercased() else { return true }
+        let ranges: [ClosedRange<UInt32>]
+        switch code {
+        case "zh", "yue": ranges = han
+        case "ja": ranges = han + [0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F]
+        case "ko": ranges = [0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF]
+        case "ru", "uk", "be", "bg", "sr", "mk", "kk": ranges = [0x0400...0x052F]
+        case "el": ranges = [0x0370...0x03FF, 0x1F00...0x1FFF]
+        case "ar", "fa", "ur": ranges = [0x0600...0x06FF, 0x0750...0x077F, 0xFB50...0xFDFF, 0xFE70...0xFEFF]
+        case "he": ranges = [0x0590...0x05FF]
+        case "th": ranges = [0x0E00...0x0E7F]
+        case "hi", "mr", "ne": ranges = [0x0900...0x097F]
+        case "en", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "nb", "no", "fi", "pl", "cs", "sk", "tr", "vi",
+             "id", "ms", "ro", "hu", "ca", "hr", "sl", "et", "lv", "lt":
+            return text.contains { $0.isLetter && InputClassifier.isLatinScript(String($0)) }
+        default: return true
+        }
+        return text.unicodeScalars.contains { scalar in ranges.contains { $0.contains(scalar.value) } }
+    }
+
+    private static let han: [ClosedRange<UInt32>] = [
+        0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FFFF,
+    ]
+
     static func shouldCapture(isCaptureInProgress: Bool, timeSinceLastHotKey: TimeInterval) -> Bool {
         !isCaptureInProgress && timeSinceLastHotKey > 0.25
     }
@@ -92,13 +120,15 @@ enum TranslationFlowPolicy {
     /// Whether a word/phrase system-dictionary miss starts the on-device instant engine alongside
     /// the AI dictionary: only for automatic-AI modes when an instant engine is in use and a
     /// structured AI dictionary engine is configured (without one, the lookup goes straight to
-    /// Apple Foundation Models or the needs-model card).
+    /// Apple Foundation Models or the needs-model card). Never for a word of no clear language that the
+    /// spelling checkers call misspelt ("hel"): its translation could only guess at a spelling ("help").
     static func offersQuickTranslation(
         dictionaryMode: DictionaryMode,
         sentenceMode: SentenceTranslationMode,
-        hasAIDictionaryEngine: Bool
+        hasAIDictionaryEngine: Bool,
+        isLikelyMisspelling: Bool = false
     ) -> Bool {
-        dictionaryMode.autoAI && sentenceMode != .modelOnly && hasAIDictionaryEngine
+        dictionaryMode.autoAI && sentenceMode != .modelOnly && hasAIDictionaryEngine && !isLikelyMisspelling
     }
 
     /// Whether a failed structured AI-dictionary call with no system entry or quick translation

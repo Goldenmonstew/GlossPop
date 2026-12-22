@@ -204,6 +204,13 @@ final class TranslationFlowPolicyTests: XCTestCase {
                 expected,
                 "\(dictionaryMode) / \(sentenceMode) / hasEngine=\(hasAIDictionaryEngine)"
             )
+            XCTAssertFalse(
+                TranslationFlowPolicy.offersQuickTranslation(
+                    dictionaryMode: dictionaryMode, sentenceMode: sentenceMode,
+                    hasAIDictionaryEngine: hasAIDictionaryEngine, isLikelyMisspelling: true
+                ),
+                "a likely misspelling is never translated: \(dictionaryMode) / \(sentenceMode)"
+            )
         }
     }
 
@@ -1556,4 +1563,22 @@ private final class ManualInstantClock {
         now = now.advanced(by: duration)
         for sleeper in sleepers.values where now >= sleeper.deadline { sleeper.wake.finish() }
     }
+
+    func testExpectedBehaviourATranslationIsWrittenInItsLanguagesScript() {
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("帮助", in: "zh-Hans"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("幫助", in: "zh-Hant"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("help（帮助）", in: "zh-Hans"))
+        XCTAssertFalse(TranslationFlowPolicy.isWritten("help", in: "zh-Hans"), "an English word is no Chinese translation")
+        XCTAssertFalse(TranslationFlowPolicy.isWritten("", in: "zh-Hans"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("bank", in: "en"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("café", in: "en"))
+        XCTAssertFalse(TranslationFlowPolicy.isWritten("银行", in: "en"))
+        XCTAssertFalse(TranslationFlowPolicy.isWritten("2024", in: "en"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("ありがとう", in: "ja"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("감사", in: "ko"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("спасибо", in: "ru"))
+        XCTAssertFalse(TranslationFlowPolicy.isWritten("thanks", in: "ru"))
+        XCTAssertTrue(TranslationFlowPolicy.isWritten("anything", in: "tlh"), "a language of unknown script passes")
+    }
+
 }

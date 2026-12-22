@@ -32,13 +32,27 @@ final class TranslationServices {
 
     /// Created on first use, so a test host that never captures a selection never asks the spelling checkers.
     private lazy var spellingEvidence = SpellingEvidence(service: SystemSpellingService())
+    /// Spellings to offer for a word the dictionary does not have; also created on first use.
+    lazy var suggestionSource: any LookUpSuggestionSource = SystemSuggestionSource()
+    /// The languages whose spelling checkers judge such a word: the reader's own.
+    var spellingLanguages: () -> [String] = {
+        LookUpSuggestions.spellingLanguages(first: TargetLanguage.firstLanguage, second: TargetLanguage.secondLanguage)
+    }
 
-    /// Classifies a selection or typed text with the reader's languages read once, then reviews a word or phrase the
-    /// recogniser gave to a third language (`EnglishLoanwordPolicy`).
+    /// Whether a phrase the dictionary has no entry for goes on to the AI dictionary by itself.
+    var asksAIOnMiss: () -> Bool = { DictionaryConfig.mode.autoAI && BYOKConfig.isReady }
+
+    /// Classifies a selection or typed text with the reader's languages read once, makes a term the dictionary knows
+    /// a phrase (`InputClassifier.promotingDictionaryTerm`), then reviews a word or phrase the recogniser gave to a
+    /// third language (`EnglishLoanwordPolicy`). A term filed only under another headword ("give up" under "give")
+    /// stays a sentence, which is translated, unless the AI dictionary explains it.
     func classify(_ selection: String) -> ClassifiedInput {
         let first = TargetLanguage.firstLanguage
         let second = TargetLanguage.secondLanguage
-        let classified = InputClassifier.classify(selection, first: first, second: second)
+        let classified = InputClassifier.promotingDictionaryTerm(
+            InputClassifier.classify(selection, first: first, second: second), text: selection,
+            isTerm: { SystemDictionary.isTerm($0) && (asksAIOnMiss() || SystemDictionary.lookup($0) != nil) }
+        )
         return EnglishLoanwordPolicy.review(
             classified, selection: selection, kind: launchMode.selectionKind(classifiedAs: classified.kind),
             first: first, second: second, spelling: spellingEvidence, lookUp: SystemDictionary.lookup

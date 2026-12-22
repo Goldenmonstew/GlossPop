@@ -257,8 +257,37 @@ struct SystemSpeechSampleRenderer: SpeechSampleRendering {
             let utterance = makeUtterance()
             utterance.voice = voice
             let synthesizer = AVSpeechSynthesizer()
-            sink.keepAlive(synthesizer)
+            let ending = RenderEnding(sink: sink)
+            synthesizer.delegate = ending
+            sink.keepAlive(RenderCall(synthesizer: synthesizer, ending: ending))
             synthesizer.write(utterance) { buffer in sink.append(buffer) }
+        }
+    }
+
+    /// Ends a render when the synthesiser reports it finished. macOS 27 no longer closes a render with
+    /// an empty buffer; its finish arrives after the last buffer, on the same queue.
+    private final class RenderEnding: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+        private let sink: SampleSink
+
+        init(sink: SampleSink) { self.sink = sink }
+
+        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+            sink.finish()
+        }
+
+        func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+            sink.fail()
+        }
+    }
+
+    /// The synthesiser and its delegate, which it holds only weakly, kept alive together.
+    private final class RenderCall {
+        let synthesizer: AVSpeechSynthesizer
+        let ending: RenderEnding
+
+        init(synthesizer: AVSpeechSynthesizer, ending: RenderEnding) {
+            self.synthesizer = synthesizer
+            self.ending = ending
         }
     }
 }
@@ -340,7 +369,8 @@ enum AbandonableRender {
     }
 }
 
-/// One render: gathers buffers until the empty buffer that marks the end. Every transition is one
+/// One render: gathers buffers until the end, which is the empty buffer older systems send or the
+/// synthesiser's finish, whichever comes first. Every transition is one
 /// locked decision:
 /// - the first of the end, a failure, the time-out and the caller giving up decides what the caller
 ///   gets (samples only for the end), and only that one resumes it;
@@ -417,7 +447,7 @@ final class SampleSink: @unchecked Sendable {
         return []
     }
 
-    /// The end buffer arrived: the caller, if this decides, gets what was gathered.
+    /// The render ended: the caller, if this decides, gets what was gathered.
     func finish() { transition(end: true, success: true) }
 
     /// The call failed (no voice, for instance); the caller, if this decides, gets nil.

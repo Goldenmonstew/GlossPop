@@ -189,12 +189,17 @@ extension TranslationFlow {
 
     /// Looks up the headword's pronunciation groups off the main actor; the result is dropped when the
     /// card has changed meanwhile. A redirected system entry gets no groups, only its
-    /// inflection's transcription when known; text that cannot be English gets neither, at once.
+    /// inflection's transcription when known; text that cannot be English gets neither, at once. A lone
+    /// Greek letter gets the reading of its English name at once.
     func startPronunciationLookup() {
         pronunciationLookup?.cancel()
         guard let context = surface.model.context else { return }
         let cardID = context.cardID
         let term = context.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let letter = GreekLetterName.reading(of: term) {
+            applyPronunciationGroups([letter.group], cardID: cardID)
+            return
+        }
         guard HeadwordReadings.shouldLookUpGroups(
                   sourceLanguage: context.sourceLanguage, headword: term, likelyLanguage: context.likelySourceLanguage
               ) else {

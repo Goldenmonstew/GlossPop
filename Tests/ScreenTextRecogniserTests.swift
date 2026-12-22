@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import XCTest
 @testable import GlossPop
 
@@ -107,5 +108,25 @@ final class ScreenTextRecogniserTests: XCTestCase {
     func testAMissingOrBrokenScreenshotIsNotAnImage() async {
         let missing = await ScreenTextCapture.image(at: URL(fileURLWithPath: "/nonexistent/area.png"))
         XCTAssertNil(missing)
+    }
+
+    func testAMissingPermissionIsAskedForAndReported() async {
+        var asked = 0
+        do {
+            _ = try await ScreenTextCapture.selectArea(isAllowed: { false }, askForAccess: { asked += 1 })
+            XCTFail("a capture without permission would be blank")
+        } catch {
+            XCTAssertEqual(error as? ScreenTextCapture.Failure, .permissionMissing)
+        }
+        XCTAssertEqual(asked, 1)
+    }
+
+    /// A picture without words gives no invented ones.
+    func testAQRCodeIsNotReadAsText() async throws {
+        let filter = try XCTUnwrap(CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data("https://example.com/a?b=1".utf8)]))
+        let code = try XCTUnwrap(filter.outputImage).transformed(by: CGAffineTransform(scaleX: 12, y: 12))
+        let image = try XCTUnwrap(CIContext().createCGImage(code, from: code.extent))
+        let text = try await ScreenTextRecogniser.text(in: image, languages: ["zh-Hans", "en"])
+        XCTAssertLessThan(text.filter(\.isLetter).count, 4, "read “\(text)”")
     }
 }

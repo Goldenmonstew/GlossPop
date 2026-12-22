@@ -62,7 +62,7 @@ extension TranslationFlow {
         let src = context.sourceLanguage
         let tgt = context.targetLanguage
         let mode = launchMode.wordDictionaryMode(saved: DictionaryConfig.mode)
-        let systemHit = mode.usesSystem ? SystemDictionary.lookup(source) : nil
+        let systemHit = mode.usesSystem ? SystemDictionary.fullEntry(for: source, ignoringAccents: src == "en" || src == "auto") : nil
 
         if let sys = systemHit {
             resetWordCard()
@@ -91,6 +91,7 @@ extension TranslationFlow {
             return
         }
         // System miss (or system off).
+        surface.model.spellingSuggestions = spellingSuggestions(for: source, kind: kind, sourceLanguage: src)
         if mode.autoAI {
             // The AI dictionary needs a ready model of the user's own (`structuredRefiner`).
             let hasAIDictionaryEngine = BYOKConfig.isReady
@@ -105,7 +106,8 @@ extension TranslationFlow {
             if TranslationFlowPolicy.offersQuickTranslation(
                 dictionaryMode: mode,
                 sentenceMode: SentenceTranslationConfig.mode,
-                hasAIDictionaryEngine: hasAIDictionaryEngine
+                hasAIDictionaryEngine: hasAIDictionaryEngine,
+                isLikelyMisspelling: src == "auto" && !surface.model.spellingSuggestions.isEmpty
             ) {
                 let engine = LocalTranslationSettings.engine(
                     defaults: .standard, supportsSystemTranslation: AppleSentenceTranslator.isSupported
@@ -195,10 +197,25 @@ extension TranslationFlow {
         }
     }
 
+    /// Likely spellings of a single word the dictionary does not have, when the spelling checkers of the
+    /// reader's languages agree it is misspelt. None for a word that is certainly right in another language
+    /// ("danke").
+    func spellingSuggestions(for source: String, kind: InputKind, sourceLanguage: String) -> [String] {
+        guard kind == .word else { return [] }
+        let word = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let languages = services.spellingLanguages()
+        let recognised = Locale.Language(identifier: sourceLanguage).languageCode?.identifier
+        if sourceLanguage != "auto", let recognised, !languages.contains(recognised),
+           LookUpSuggestions.isCertainly(word, in: recognised, source: services.suggestionSource) {
+            return []
+        }
+        return LookUpSuggestions.corrections(of: word, languages: languages, source: services.suggestionSource, limit: 5)
+    }
+
     func updateQuickWordTranslationSnapshot(_ stage: SentenceInstantStage, label: String) {
         guard acceptsInstantUpdate(stage) else { return }
         guard case .streaming(let translation, _) = stage.state.presentation else { return }
-        guard meaningful(translation.text, source: stage.context.source) else { return }
+        guard isQuickTranslation(translation.text, of: stage.context) else { return }
         if surface.model.aiState == .done, surface.model.quickTranslation == nil { return }
         surface.model.quickTranslation = QuickTranslation(text: translation.text, label: label, isFinished: false)
         if surface.model.aiState != .done {
@@ -212,7 +229,7 @@ extension TranslationFlow {
         switch result {
         case .translated(let translation):
             let text = translation.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard meaningful(text, source: stage.context.source) else {
+            guard isQuickTranslation(text, of: stage.context) else {
                 clearUnavailableQuickTranslation()
                 return nil
             }
@@ -230,6 +247,11 @@ extension TranslationFlow {
             clearUnavailableQuickTranslation()
             return nil
         }
+    }
+
+    /// Something other than the word itself, in the language it was to be translated into.
+    func isQuickTranslation(_ text: String, of context: PanelRequestContext) -> Bool {
+        meaningful(text, source: context.source) && TranslationFlowPolicy.isWritten(text, in: context.targetLanguage)
     }
 
     func clearUnavailableQuickTranslation() {

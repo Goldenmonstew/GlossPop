@@ -37,6 +37,8 @@ enum ResultCardEvent: Equatable, Sendable {
     case openDictionary(cardID: UUID)
     /// Show a long source line in full, or its first lines again.
     case toggleSource(cardID: UUID)
+    /// One of the spellings offered for a word the dictionary does not have.
+    case lookUp(cardID: UUID, text: String)
 }
 
 enum PanelResultActionOutcome: Equatable {
@@ -226,9 +228,9 @@ enum PanelResultActionPerformer {
                 )
             )
 
-        case .toggleSpeech, .tapWord, .openDictionary, .toggleSource:
-            // Speech belongs to the speech controller, the link to `openDictionary` and the source
-            // line to the card, not to the clipboard and vocabulary actions.
+        case .toggleSpeech, .tapWord, .openDictionary, .toggleSource, .lookUp:
+            // Speech belongs to the speech controller, the link to `openDictionary`, the source line
+            // and the offered spellings to the card, not to the clipboard and vocabulary actions.
             return .ignored
         }
     }
@@ -290,7 +292,7 @@ extension ResultCardEvent {
             return cardID
         case let .toggleSpeech(request):
             return request.id.cardID
-        case let .tapWord(cardID, _, _):
+        case let .tapWord(cardID, _, _), let .lookUp(cardID, _):
             return cardID
         }
     }

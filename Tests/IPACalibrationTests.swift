@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import GlossPop
 
@@ -198,6 +199,21 @@ final class IPACalibrationTests: XCTestCase {
 
         _ = await calibrator.calibrate(voice("en-GB", id: "com.apple.voice.other.en-GB")).value
         XCTAssertEqual(renderer.calls, calls * 2, "another voice is calibrated on its own")
+    }
+
+    /// The system synthesiser itself: a render ends on systems that no longer close it with an empty buffer,
+    /// and the same text renders to the same samples, which calibration relies on.
+    func testExpectedBehaviourASystemVoiceRenderEndsAndRepeatsExactly() async throws {
+        guard let voice = AVSpeechSynthesisVoice.speechVoices().first(where: {
+            SpeechVoice.isSystemVoiceIdentifier($0.identifier) && $0.language.hasPrefix("en")
+        }) else { throw XCTSkip("No system English voice is installed.") }
+        let ledger = AbandonmentLedger()
+        let renderer = SystemSpeechSampleRenderer(timeout: 8, ledger: ledger)
+        let first = await renderer.samples(text: "cat", ipa: nil, voiceIdentifier: voice.identifier)
+        let second = await renderer.samples(text: "cat", ipa: nil, voiceIdentifier: voice.identifier)
+        XCTAssertNotNil(first, "the render never ended")
+        XCTAssertTrue(IPACalibration.samplesMatch(first, second))
+        XCTAssertFalse(ledger.hasAbandoned)
     }
 
     @MainActor

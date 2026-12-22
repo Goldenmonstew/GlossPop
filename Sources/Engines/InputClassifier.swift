@@ -28,8 +28,11 @@ enum InputClassifier {
     }
 
     /// `first`/`second` are the user's languages: they decide the reported script of script-neutral
-    /// Chinese text, and favour the user's own language for text in Latin letters (`detectLanguage`).
-    static func classify(_ text: String, first: String, second: String) -> ClassifiedInput {
+    /// Chinese text, and favour the user's own language for text in Latin letters (`detectLanguage`). `isTerm`
+    /// is asked only about a dotted abbreviation on its own, whose full stops end no sentence.
+    static func classify(
+        _ text: String, first: String, second: String, isTerm: (String) -> Bool = SystemDictionary.isTerm
+    ) -> ClassifiedInput {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let detection = detectLanguage(trimmed, first: first, second: second)
@@ -54,7 +57,7 @@ enum InputClassifier {
         let hasSentencePunct = trimmed.rangeOfCharacter(from: sentencePunctuation) != nil
 
         let kind: InputKind
-        if wordCount <= 1 {
+        if wordCount <= 1 || (isDottedAbbreviation(trimmed) && isTerm(trimmed)) {
             kind = .word
         } else if !hasSentencePunct && !containsVerb(trimmed) && wordCount <= 4 {
             kind = .phrase
@@ -64,6 +67,43 @@ enum InputClassifier {
         // sourceCode is persisted as part of the vocabulary entry key, so its format must stay stable
         // ("zh" for Simplified, "zh-TW" for Traditional Chinese).
         return ClassifiedInput(kind: kind, source: source, sourceCode: source.minimalIdentifier, confident: confident)
+    }
+
+    /// Letters with a full stop after each: "e.g.", "P.S.".
+    private static func isDottedAbbreviation(_ text: String) -> Bool {
+        text.range(of: #"^(?:\p{L}\.){2,}$"#, options: .regularExpression) != nil
+    }
+
+    /// Words in a short phrase the dictionary may know as one term.
+    static let maxDictionaryPhraseWords = 6
+    /// Characters in a Chinese term, which has no spaces to count words by.
+    static let maxChineseTermLength = 8
+
+    /// A short text with a verb is a sentence ("Stop it"), unless the system dictionary knows all of it as one
+    /// term: a phrasal verb, an idiom, a hyphenated compound or a Chinese verb ("give up", "call it a day",
+    /// "check-in", "睡着"), which is then looked up as a phrase. `isTerm` is `SystemDictionary.isTerm` outside tests.
+    static func promotingDictionaryTerm(
+        _ classified: ClassifiedInput, text: String, isTerm: (String) -> Bool
+    ) -> ClassifiedInput {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard classified.kind == .sentence, trimmed.rangeOfCharacter(from: sentencePunctuation) == nil,
+              hasTheLengthOfATerm(trimmed), isTerm(trimmed) else { return classified }
+        return ClassifiedInput(
+            kind: .phrase, source: classified.source, sourceCode: classified.sourceCode, confident: classified.confident
+        )
+    }
+
+    private static func hasTheLengthOfATerm(_ text: String) -> Bool {
+        if isLatinScript(text) { return wordCount(text) <= maxDictionaryPhraseWords }
+        return text.count <= maxChineseTermLength && text.allSatisfy(isHan)
+    }
+
+    static func wordCount(_ text: String) -> Int {
+        var count = 0
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { _, _ in count += 1; return true }
+        return count
     }
 
     /// The recogniser's language for `text` and the hypotheses its confidence is read from.
@@ -85,14 +125,74 @@ enum InputClassifier {
     private static let hypothesisLimit = 100
 
     static func detectLanguage(_ text: String, first: String, second: String) -> LanguageDetection {
+        // "'til" is Danish to the recogniser and "'cos" Catalan.
+        if SelectionText.isClippedWord(text) { return LanguageDetection(language: .english, hypotheses: [.english: 1]) }
+        let userLanguages = recognizerLanguages(for: [first, second])
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
-        return favouringUserLanguage(
+        let detection = favouringUserLanguage(
             recognizer.languageHypotheses(withMaximum: hypothesisLimit),
             recognised: recognizer.dominantLanguage,
-            userLanguages: recognizerLanguages(for: [first, second]),
+            userLanguages: userLanguages,
             isLatinScript: isLatinScript(text)
         )
+        return detectionOfMixedText(text, recognised: detection.language, userLanguages: userLanguages) ?? detection
+    }
+
+    private static let eastAsianLanguages: Set<NLLanguage> = [.simplifiedChinese, .traditionalChinese, .japanese]
+    /// The beginning of a passage settles its language.
+    private static let maxExaminedCharacters = 2_000
+
+    /// The language of text with both Chinese or Japanese characters and Latin words. The recogniser mostly goes by
+    /// the words alone ("我今天要开个 meeting" and "make sense 是什么意思" are English to it, "SIM卡" Portuguese), so such
+    /// text was translated into the language it is already in. nil for any other text, and where the recogniser is
+    /// as good a judge. The script of Chinese is left to `TargetLanguage.normalisedSource`.
+    static func detectionOfMixedText(
+        _ text: String, recognised: NLLanguage?, userLanguages: Set<NLLanguage>
+    ) -> LanguageDetection? {
+        guard let mixed = MixedText(text.prefix(maxExaminedCharacters)), let frame = mixed.frame else { return nil }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(frame == .words ? mixed.words : mixed.characters)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: hypothesisLimit)
+        if frame == .words {
+            let detection = favouringUserLanguage(
+                hypotheses, recognised: recognizer.dominantLanguage, userLanguages: userLanguages, isLatinScript: true
+            )
+            // The words make an English sentence, however few they are ("Alice loves 麻婆豆腐").
+            if detection.language == .english { return LanguageDetection(language: .english, hypotheses: [.english: 1]) }
+            return detection.language == nil ? nil : detection
+        }
+        if let recognised, eastAsianLanguages.contains(recognised) { return nil }
+        func certain(_ language: NLLanguage) -> LanguageDetection {
+            LanguageDetection(language: language, hypotheses: [language: 1])
+        }
+        if mixed.characters.contains(where: isKana) { return certain(.japanese) }
+        // Without kana it can still be Japanese ("Web会議"). A few characters are often both ("K歌"): the reader's
+        // language decides, unless the recogniser is all but certain.
+        let chinese = confidence(of: .simplifiedChinese, in: hypotheses), japanese = hypotheses[.japanese] ?? 0
+        func prior(_ language: NLLanguage) -> Double {
+            max(chinese, japanese) < 0.85 && userLanguages.contains(language) ? userLanguagePrior : 1
+        }
+        return certain(japanese * prior(.japanese) > chinese * prior(.simplifiedChinese) ? .japanese : .simplifiedChinese)
+    }
+
+    /// Han characters, with the iteration mark "々" and the zero "〇".
+    static func isHan(_ character: Character) -> Bool {
+        character == "々" || character.unicodeScalars.first?.properties.isIdeographic == true
+    }
+
+    /// The letters only: Chinese names may have the middle dot from the same block.
+    static func isKana(_ character: Character) -> Bool {
+        switch character.unicodeScalars.first?.value ?? 0 {
+        case 0x3041...0x3096, 0x309D...0x309F, 0x30A1...0x30FA, 0x30FC...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F: true
+        default: false
+        }
+    }
+
+    /// Whether the character is a letter of a script other than Latin and Greek (Cyrillic, Hangul …).
+    static func isOtherLetter(_ character: Character) -> Bool {
+        character.isLetter && !isLatinScript(String(character))
+            && character.unicodeScalars.first.map { $0.value >= 0x400 && !(0x2100...0x214F).contains($0.value) } == true
     }
 
     /// Applies `userLanguagePrior` to the recogniser's output. It applies only to text in Latin letters: in

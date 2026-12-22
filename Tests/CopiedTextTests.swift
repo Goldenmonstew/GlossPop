@@ -5,9 +5,9 @@ import XCTest
 final class CopiedTextPolicyTests: XCTestCase {
     func testWordsPhrasesAndSentencesAreLookedUp() {
         for text in [
-            "hedging", "Hedging,", "hedging.", "“serendipity”", "(etc.).", "well-known", "state-of-the-art", "jack-of-all-trades",
-            "don’t", "students’", "’tis", "R&D", "e.g.", "(e.g.,", "U.S.A.", "Ph.D.", "naïve", "über", "cost–benefit", "Wait—what?",
-            "JavaScript", "McDonald’s", "O’Reilly", "rhythm", "NASA", "¿Qué?",
+            "hedging", "well-known", "state-of-the-art", "jack-of-all-trades",
+            "don’t", "students’", "’tis", "R&D", "e.g.", "naïve", "über", "Wait—what?",
+            "JavaScript", "McDonald’s", "O’Reilly", "rhythm", "NASA",
             "give up", "It costs 25 dollars.", "Contact me at pat@example.com tomorrow", "See /usr/local/bin for more.",
             "Password: at least eight characters", "The token is missing.", "Basic understanding of physics", "密码：至少八位",
             "请访问https://example.com/docs了解详情", "如有问题请联系pat@example.com", "这个项目使用了Vue.js", "请访问我们的官网example.com",
@@ -15,6 +15,15 @@ final class CopiedTextPolicyTests: XCTestCase {
             "尴尬", "我买了3个苹果，一共12元。", "我买了iPhone15和MacBook", "版本3.5", "東京タワー", "서울특별시", "привет",
         ] {
             XCTAssertEqual(CopiedTextPolicy.query(text), text)
+        }
+        // The marks a single word was copied with are not looked up with it.
+        for (text, query) in [
+            ("Hedging,", "Hedging"), ("hedging.", "hedging"), ("“serendipity”", "serendipity"), ("¿Qué?", "Qué"),
+            ("(etc.).", "etc."), ("(e.g.,", "e.g."),
+            // Abbreviations and compounds are spelt as the dictionary has them.
+            ("U.S.A.", "USA"), ("Ph.D.", "PhD"), ("cost–benefit", "cost-benefit"),
+        ] {
+            XCTAssertEqual(CopiedTextPolicy.query(text), query)
         }
         XCTAssertEqual(CopiedTextPolicy.query("  two\nlines \n"), "two\nlines")
         let link = "Read https://example.com/d/\(String(repeating: "a1", count: 14))/edit before the state-of-the-art talk."

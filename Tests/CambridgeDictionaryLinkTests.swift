@@ -121,16 +121,20 @@ final class CambridgeDictionaryLinkTests: XCTestCase {
             ("café", "en"),
             ("R&D", "en"),
             ("look up", "auto"),
+            ("R&D", "auto"),
+            ("AT&T", "auto"),
+            ("B&B", "auto"),
         ]
         for (term, language) in accepted {
             XCTAssertTrue(CambridgeDictionaryLink.looksEnglish(term, sourceLanguage: language), "\(term) (\(language))")
         }
         let rejected = [
+            ("&", "auto"),
+            ("a&1", "auto"),
             ("café", "auto"),
             ("café", "es"),
             ("会议", "zh-Hans"),
             ("会议", "auto"),
-            ("R&D", "auto"),
         ]
         for (term, language) in rejected {
             XCTAssertFalse(CambridgeDictionaryLink.looksEnglish(term, sourceLanguage: language), "\(term) (\(language))")

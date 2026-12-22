@@ -34,6 +34,9 @@ final class TranslationFlow {
     /// The lookup behind the offline-miss card's "Explain with AI" button; `likely` is the card's
     /// `likelySourceLanguage`, so the rebuilt card reads an undetected source in the same voice.
     var pendingAIWord: (source: String, kind: InputKind, src: String, tgt: String, likely: String?)?
+    /// Looks up a spelling chosen on the card, through the look-up field when the surface has one; without
+    /// it the flow looks the spelling up itself.
+    var onLookUpSuggestion: ((String) -> Void)?
     /// Where the card's "Open Settings" button leads.
     private var settingsDestination = SentenceTranslationPolicy.SettingsDestination.glossPop
     /// The sentence being translated by the local model, if any.
@@ -373,6 +376,11 @@ final class TranslationFlow {
             tapWord(cardID: cardID, side: side, run: run)
             return
         }
+        if case let .lookUp(cardID, text) = event {
+            guard cardID == surface.model.context?.cardID else { return }
+            if let onLookUpSuggestion { onLookUpSuggestion(text) } else { lookUp(text) }
+            return
+        }
         if case let .toggleSource(cardID) = event {
             guard cardID == surface.model.context?.cardID else { return }
             surface.model.sourceExpanded.toggle()
@@ -426,7 +434,7 @@ final class TranslationFlow {
             case .setSaved:
                 message = String(localized: "Couldn't update the vocabulary library.")
                 kind = .vocabulary
-            case .toggleSpeech, .tapWord, .openDictionary, .toggleSource:
+            case .toggleSpeech, .tapWord, .openDictionary, .toggleSource, .lookUp:
                 return
             }
             showResultActionError(message, error: error, kind: kind)

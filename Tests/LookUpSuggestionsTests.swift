@@ -7,11 +7,13 @@ private final class FakeSuggestionSource: LookUpSuggestionSource {
     var corrections: [String: [String]] = [:]     // keyed "language:word"
     var correctWords: Set<String> = []            // likewise
     var headwords: [String] = []
+    var baseForms: [String: String] = [:]
     func completions(of prefix: String, language: String) -> [String] { completions["\(language):\(prefix)"] ?? [] }
     func corrections(of word: String, language: String) -> [String]? {
         correctWords.contains("\(language):\(word)") ? nil : corrections["\(language):\(word)"] ?? []
     }
     func headwords(startingWith prefix: String) -> [String] { headwords }
+    func baseForm(of form: String, language: String) -> String? { baseForms[form] }
 }
 
 @MainActor
@@ -25,6 +27,37 @@ final class LookUpSuggestionsTests: XCTestCase {
         source.completions = ["en:give": ["given", "gives", "giver", "giveaway", "giveaways", "givers", "giveback", "give's"]]
         source.headwords = ["give", "give up", "Given", "give in", "give way"]
         XCTAssertEqual(texts("give", source), ["given", "gives", "giver", "giveaway", "giveaways", "givers", "give up", "give in"])
+    }
+
+    func testTheFormsOfAListedWordMakeRoomForOtherWords() {
+        let source = FakeSuggestionSource()
+        source.completions = ["en:hel": ["help", "hello", "helps", "helpful", "helping", "helped", "held", "hells", "helms", "helicopter", "helm"]]
+        source.baseForms = ["helps": "help", "helping": "help", "helped": "help", "hells": "hell", "helms": "helm"]
+        source.headwords = ["held", "helipad"]
+        // Only the plural of "hell" is listed, and that of "helm" long before it.
+        XCTAssertEqual(texts("hel", source), ["help", "hello", "helpful", "held", "hell", "helm", "helipad", "helicopter"])
+    }
+
+    func testFormsWithoutTheirWordInTheListStay() {
+        let source = FakeSuggestionSource()
+        source.completions = ["en:give": ["gives", "given", "giveaways", "giveaway"], "en:emb": ["embarrassing", "embers"], "en:ceil": ["ceiling"]]
+        source.baseForms = ["gives": "give", "giveaways": "giveaway", "embarrassing": "embarrass", "embers": "ember", "ceiling": "ceil"]
+        XCTAssertEqual(texts("give", source), ["gives", "given", "giveaway"], "the forms of the word typed itself")
+        XCTAssertEqual(texts("emb", source), ["embarrassing", "ember"])
+        XCTAssertEqual(texts("ceil", source), ["ceiling"])
+    }
+
+    func testRegularInflections() {
+        for (form, base) in [
+            ("helps", "help"), ("Helps", "help"), ("boxes", "box"), ("carries", "carry"), ("quizzes", "quiz"), ("helped", "help"),
+            ("baked", "bake"), ("carried", "carry"), ("stopped", "stop"), ("helping", "help"), ("baking", "bake"), ("running", "run"),
+        ] {
+            XCTAssertTrue(LookUpSuggestions.isRegularInflection(form, of: base), form)
+        }
+        for (form, base) in [("helpful", "help"), ("helper", "help"), ("held", "hold"), ("gave", "give"), ("given", "give"), ("mice", "mouse"),
+                             ("help", "help"), ("built", "build"), ("s", "")] {
+            XCTAssertFalse(LookUpSuggestions.isRegularInflection(form, of: base), form)
+        }
     }
 
     func testChineseCompletesFromTheDictionaryAfterOneCharacter() {
@@ -53,6 +86,19 @@ final class LookUpSuggestionsTests: XCTestCase {
         source.corrections = ["en:bonjour": ["bonhomie"]]
         source.correctWords = ["fr:bonjour"]
         XCTAssertEqual(texts("bonjour", source, languages: ["en", "fr"]), [])
+    }
+
+    func testCorrectionsAreOfferedForAMisspeltWordOnly() {
+        let source = FakeSuggestionSource()
+        source.corrections = ["en:hel": ["he", "hell", "help", "held", "heel", "hen", "her"], "en:Recieve": ["Receive"]]
+        source.correctWords = ["en:glossy"]
+        XCTAssertEqual(LookUpSuggestions.corrections(of: "hel", languages: ["en"], source: source, limit: 5),
+                       ["he", "hell", "help", "held", "heel"])
+        XCTAssertEqual(LookUpSuggestions.corrections(of: "Recieve", languages: ["en"], source: source), ["Receive"])
+        XCTAssertEqual(LookUpSuggestions.corrections(of: "glossy", languages: ["en"], source: source), [])
+        XCTAssertEqual(LookUpSuggestions.corrections(of: "hel lo", languages: ["en"], source: source), [], "one word only")
+        XCTAssertEqual(LookUpSuggestions.corrections(of: "银杭", languages: ["en"], source: source), [], "Latin script only")
+        XCTAssertEqual(LookUpSuggestions.corrections(of: "hel", languages: [], source: source), [])
     }
 
     func testSentencesGetNoSuggestions() {
@@ -125,5 +171,39 @@ final class LookUpSuggestionsTests: XCTestCase {
         XCTAssertTrue(source.completions(of: "embarr", language: "en").contains("embarrassed"))
         XCTAssertEqual(source.corrections(of: "recieve", language: "en")?.first, "receive")
         XCTAssertNil(source.corrections(of: "receive", language: "en"))
+    }
+
+    func testSystemPutsBritishSpellingsFirst() throws {
+        try XCTSkipUnless(NSSpellChecker.shared.availableLanguages.contains("en_GB"), "No British checker on this Mac.")
+        let source = SystemSuggestionSource()
+        for (slip, spellings) in [("jewllery", ["jewellery", "jewelry"]), ("behavoir", ["behaviour", "behavior"])] {
+            XCTAssertEqual(LookUpSuggestions.corrections(of: slip, languages: ["en"], source: source), spellings)
+        }
+        for (slip, spelling) in [("recieve", "receive"), ("seperate", "separate"), ("accomodate", "accommodate"), ("teh", "the"),
+                                 ("wich", "which"), ("alot", "a lot"), ("definately", "definitely"), ("hel", "help")] {
+            let offered = LookUpSuggestions.corrections(of: slip, languages: ["en"], source: source, limit: 5)
+            XCTAssertTrue(offered.contains(spelling), "\(slip): \(offered)")
+        }
+        // Right on either side of the Atlantic.
+        for word in ["colour", "color", "organisation", "organization", "travelled", "traveled", "jewellery", "jewelry"] {
+            XCTAssertNil(source.corrections(of: word, language: "en"), word)
+        }
+    }
+
+    func testSystemTellsFormsFromWordsThatLookLikeOne() throws {
+        try XCTSkipUnless(SystemDictionary.lookup("goods") != nil, "No English dictionary on this Mac.")
+        let source = SystemSuggestionSource()
+        for (form, base) in [("helps", "help"), ("helped", "help"), ("helping", "help"), ("hells", "hell"), ("carries", "carry"), ("stopped", "stop"),
+                             ("emails", "email"), ("colors", "color")] {
+            XCTAssertEqual(source.baseForm(of: form, language: "en"), base)
+        }
+        for word in ["help", "helpful", "held", "evening", "news", "during", "goods", "sometimes", "clothes", "Sometimes", "Goods", "NEWS"] {
+            XCTAssertNil(source.baseForm(of: word, language: "en"), word)
+        }
+        XCTAssertNil(source.baseForm(of: "helps", language: "fr"))
+
+        let offered = LookUpSuggestions.suggestions(for: "hel", languages: ["en"], source: source).map(\.text)
+        for word in ["help", "hello", "hell", "held", "helm"] { XCTAssertTrue(offered.contains(word), "\(word) is not in \(offered)") }
+        for form in ["helps", "helped", "helping"] { XCTAssertFalse(offered.contains(form), form) }
     }
 }

@@ -270,6 +270,170 @@ final class SentenceSpeechTests: XCTestCase {
         XCTAssertNil(plural.printed)
     }
 
+    func testExpectedBehaviourAGreekLetterIsReadByItsDictionaryName() {
+        let mu = [PronunciationGroup(label: "", variants: [v(nil, "mjuː")])]
+        for letter in ["μ", "µ"] {   // the Greek letter and the micro sign
+            let reading = SentenceSpeech.reading(
+                word: letter, context: TokenContext(partOfSpeech: "noun", headword: "mu", groups: mu), accent: .british
+            )
+            XCTAssertEqual(reading.transcription, "mjuː", letter)
+            XCTAssertEqual(reading.printed, "/mjuː/", letter)
+        }
+        let pi = [PronunciationGroup(label: "", variants: [v(.british, "pʌɪ"), v(.american, "paɪ")])]
+        let reading = SentenceSpeech.reading(
+            word: "π", context: TokenContext(partOfSpeech: nil, headword: "pi", groups: pi), accent: .american
+        )
+        XCTAssertEqual(reading.transcription, "paɪ")
+    }
+
+    func testEdgeCaseOnlyALoneGreekLetterIsReadByItsName() {
+        let one = [PronunciationGroup(label: "", variants: [v(nil, "ˈdɛltə")])]
+        let two = Groups.record
+        // Words, numbers, symbols and Chinese keep their own spelling; so does a letter with several readings.
+        for (word, headword, groups) in [
+            ("ΔΔ", "delta", one), ("Δt", "delta", one), ("5", "five", one), ("€", "euro", one), ("%", "per cent", one),
+            ("行", "hang", one), ("ж", "zhe", one), ("Δ", "Δ", one), ("Δ", "delta", two), ("Δ", "delta wing", one),
+        ] {
+            let reading = SentenceSpeech.reading(
+                word: word, context: TokenContext(partOfSpeech: nil, headword: headword, groups: groups), accent: .british
+            )
+            XCTAssertNil(reading.transcription, "\(word) under \(headword)")
+        }
+    }
+
+    func testEveryLoneGreekLetterIsReadByItsEnglishName() throws {
+        // The dictionaries file only some letters under their names, and "ω" under "ohm".
+        let letters: [(letter: String, name: String, british: String, american: String)] = [
+            ("β", "beta", "ˈbiːtə", "ˈbeɪdə"), ("η", "eta", "ˈiːtə", "ˈeɪdə"), ("ζ", "zeta", "ˈziːtə", "ˈzeɪdə"),
+            ("ω", "omega", "ˈəʊmɪɡə", "oʊˈmeɪɡə"), ("Σ", "sigma", "ˈsɪɡmə", "ˈsɪɡmə"), ("ς", "sigma", "ˈsɪɡmə", "ˈsɪɡmə"),
+            ("μ", "mu", "mjuː", "mju"), ("\u{B5}", "mu", "mjuː", "mju"), ("ϕ", "phi", "fʌɪ", "faɪ"),
+            ("Ω", "ohm", "əʊm", "oʊm"), ("\u{2126}", "ohm", "əʊm", "oʊm"),
+        ]
+        for (letter, name, british, american) in letters {
+            let entry = try XCTUnwrap(GreekLetterName.reading(of: letter), letter)
+            XCTAssertEqual(entry.name, name, letter)
+            let context = TokenContext(partOfSpeech: nil, headword: entry.name, groups: [entry.group])
+            for (accent, ipa) in [(EnglishAccent.british, british), (.american, american)] {
+                XCTAssertEqual(SentenceSpeech.reading(word: letter, context: context, accent: accent).transcription, ipa, letter)
+            }
+        }
+        for text in ["ΔT", "μm", "αβ", "ά", "a", "5", "ж", "", "  "] {
+            XCTAssertNil(GreekLetterName.reading(of: text), text)
+        }
+    }
+
+    func testGreekLettersInASentenceAreReadByNameWithoutAnEntry() throws {
+        let text = "Measure it in θ, not in η or ζ, and ω is not Ω."
+        let runs = try XCTUnwrap(SentenceTokens.runs(of: text, language: "en"))
+        var readings: [String: String] = [:]
+        for run in runs where run.kind == .word && run.text.unicodeScalars.count == 1 {
+            let context = TokenContext.lookUp(run: run, in: text, language: "en")
+            readings[run.text] = SentenceSpeech.reading(word: run.text, context: context, accent: .british).transcription
+        }
+        XCTAssertEqual(readings, ["θ": "ˈθiːtə", "η": "ˈiːtə", "ζ": "ˈziːtə", "ω": "ˈəʊmɪɡə", "Ω": "əʊm"])
+    }
+
+    /// The British transcription a tap on the first `word` of `text` speaks, from the dictionary of this Mac; nil
+    /// when the spelling is read.
+    private func spoken(_ word: String, in text: String, accent: EnglishAccent = .british) throws -> String? {
+        let side = try side(text)
+        let run = side.runs[try run(word, in: side)]
+        let context = TokenContext.lookUp(run: run, in: text, language: "en")
+        return SentenceSpeech.reading(word: word, context: context, accent: accent).transcription
+    }
+
+    func testAPlaceIsReadByItsOwnName() throws {
+        for (text, word, british, american) in [
+            ("Trains to Reading are delayed.", "Reading", "ˈrɛdɪŋ", "ˈrɛdɪŋ"), ("He has lived in Reading for years.", "Reading", "ˈrɛdɪŋ", "ˈrɛdɪŋ"),
+            ("The 8.15 to London, calling at Reading.", "Reading", "ˈrɛdɪŋ", "ˈrɛdɪŋ"), ("Reading station is closed.", "Reading", "ˈrɛdɪŋ", "ˈrɛdɪŋ"),
+            ("She studies at Reading University.", "Reading", "ˈrɛdɪŋ", "ˈrɛdɪŋ"), ("She studies at the University of Reading.", "Reading", "ˈrɛdɪŋ", "ˈrɛdɪŋ"),
+            ("Reading FC won.", "Reading", "ˈrɛdɪŋ", "ˈrɛdɪŋ"), ("We found a hotel in Nice.", "Nice", "niːs", "nis"),
+            ("We flew from Nice to Rome.", "Nice", "niːs", "nis"), ("In Nice, we ate well.", "Nice", "niːs", "nis"),
+            ("He is from Mobile, Alabama.", "Mobile", "məʊˈbiːl", "moʊˈbil"),
+        ] {
+            XCTAssertEqual(try spoken(word, in: text), british, text)
+            XCTAssertEqual(try spoken(word, in: text, accent: .american), american, text)
+        }
+        let side = try side("Trains to Reading are delayed.")
+        let run = side.runs[try run("Reading", in: side)]
+        let context = TokenContext.lookUp(run: run, in: side.text, language: "en")
+        XCTAssertEqual(SentenceSpeech.caption(SentenceSpeech.reading(word: "Reading", context: context, accent: .british)), "Reading · noun · /ˈredɪŋ/")
+    }
+
+    func testTheEverydayWordIsNotReadAsAPlace() throws {
+        for (text, word) in [
+            ("Reading is fun.", "Reading"), ("We went in. Reading helped.", "Reading"), ("She got good marks in Reading.", "Reading"),
+            ("Pupils improved in Reading and Writing.", "Reading"), ("He is better at Reading.", "Reading"),
+            ("An Introduction to Reading", "Reading"), ("A Guide to Reading Music", "Reading"), ("Getting Boys into Reading", "Reading"),
+            ("The Joy of Reading", "Reading"), ("Nice weather today.", "Nice"), ("Have a Nice Day.", "Nice"),
+            // The gerund opens the sentence; the next word is only the first half of its object.
+            ("Reading university textbooks can be difficult.", "Reading"), ("Reading station signs in Tokyo is tricky.", "Reading"),
+            ("Reading festival reviews before buying tickets is smart.", "Reading"), ("Reading Station Eleven was great.", "Reading"),
+            ("He was seen in Nice company.", "Nice"), ("How to Be in Nice Weather", "Nice"), ("Mobile phones are banned.", "Mobile"),
+            ("Mobile, tablet and desktop.", "Mobile"), ("He works for Mobile in Alabama.", "Mobile"),
+        ] {
+            XCTAssertNil(try spoken(word, in: text), text)
+        }
+        XCTAssertNil(PlaceNameReading.groups(for: SentenceRun(kind: .word, text: "Nice", range: "Nice".startIndex..<"Nice".endIndex), in: "Nice", language: "fr"))
+    }
+
+    func testAFormOfAnotherWordIsReadByItsPartOfSpeech() throws {
+        try XCTSkipUnless(SystemDictionary.lookup("axis") != nil, "No English dictionary on this Mac.")
+        XCTAssertEqual(try spoken("axes", in: "Label the x and y axes."), "ˈæksiːz")
+        XCTAssertNil(try spoken("axes", in: "They sharpened two axes for chopping."))
+        XCTAssertEqual(try spoken("export", in: "Tea is the main export."), "ˈɛkspɔːt")
+        XCTAssertEqual(try spoken("export", in: "The arms export ban was lifted."), "ˈɛkspɔːt")
+        XCTAssertNil(try spoken("export", in: "They export tea."))
+        XCTAssertNil(try spoken("export", in: "These export water."), "the tagger takes the verb for a noun")
+        XCTAssertEqual(try spoken("confines", in: "He confines himself to facts."), "kənˈfʌɪnz")
+        XCTAssertEqual(try spoken("confines", in: "He never left the confines of the town."), "ˈkɒnfʌɪnz")
+        XCTAssertEqual(try spoken("proceeds", in: "The proceeds go to charity."), "ˈprəʊsiːdz")
+        XCTAssertNil(try spoken("proceeds", in: "The work proceeds slowly."))
+        XCTAssertNil(try spoken("leads", in: "The dog leads are new."), "nor the metal nor the front")
+    }
+
+    private func groups(_ groups: (label: String, ipa: String)...) -> [PronunciationGroup] {
+        groups.map { PronunciationGroup(label: $0.label, variants: [v(.british, $0.ipa)]) }
+    }
+
+    func testAFormInSTakesTheEndingOfItsLastSound() {
+        for (ipa, form) in [("kənˈfʌɪn", "kənˈfʌɪnz"), ("rɪˈdʒɛkt", "rɪˈdʒɛkts"), ("əˈbjuːs", "əˈbjuːsɪz"), ("ˈʌpɡreɪd", "ˈʌpɡreɪdz"),
+                            ("kənˈtræk(t)", "kənˈtræk(t)s"), ("ˈɪntətʃeɪn(d)ʒ", "ˈɪntətʃeɪn(d)ʒɪz"), ("səˈveɪ", "səˈveɪz"), ("ˈriːduː", "ˈriːduːz")] {
+            XCTAssertEqual(WrittenForm.withEnding(v(.british, ipa)), v(.british, form))
+        }
+    }
+
+    func testAWrittenFormHasTheReadingsOfItsOwnSpelling() {
+        let confine = groups(("verb", "kənˈfʌɪn"), ("noun", "ˈkɒnfʌɪn"))
+        XCTAssertEqual(
+            WrittenForm.make(word: "Confines", headword: "confine", groups: confine) { _ in [] },
+            WrittenForm(headword: "Confines", groups: groups(("verb", "kənˈfʌɪnz"), ("noun", "ˈkɒnfʌɪnz")), isFormInS: true)
+        )
+        let ally = groups(("noun", "ˈalʌɪ"), ("verb", "əˈlʌɪ"))
+        XCTAssertEqual(WrittenForm.make(word: "allies", headword: "ally", groups: ally) { _ in [] }.groups, groups(("noun", "ˈalʌɪz"), ("verb", "əˈlʌɪz")))
+        // The noun may be the front or the metal; only the verb is certain.
+        let lead = groups(("verb, noun, adjective", "liːd"), ("noun", "lɛd"))
+        XCTAssertEqual(WrittenForm.make(word: "leads", headword: "lead", groups: lead) { _ in [] }.groups, groups(("verb", "liːdz"), ("", "lɛdz")))
+        XCTAssertEqual(
+            WrittenForm.make(word: "proceeds", headword: "proceeds", groups: groups(("", "ˈprəʊsiːdz"))) { self.groups(("", $0 == "proceed" ? "prəˈsiːd" : "")) },
+            WrittenForm(headword: "proceeds", groups: groups(("noun", "ˈprəʊsiːdz"), ("verb", "prəˈsiːdz")), isFormInS: true)
+        )
+        // Other forms, single readings and plurals that change their last sound stay as they were looked up.
+        for (word, headword, readings) in [
+            ("confined", "confine", confine), ("confine", "confine", confine), ("mouths", "mouth", groups(("noun", "maʊθ"), ("verb", "maʊð"))),
+            ("houses", "house", groups(("noun", "haʊs"), ("verb", "haʊz"))), ("basses", "bass", groups(("noun", "beɪs"), ("noun", "bas"))),
+            ("days", "day", groups(("", "deɪ"))), ("does", "do", groups(("verb, noun", "duː"), ("noun", "dəʊ"))),
+            ("redoes", "redo", groups(("verb", "ˌriːˈduː"), ("noun", "ˈriːduː"))), ("says", "say", groups(("verb", "seɪ"), ("noun", "seɪ"))),
+            ("minutes", "minute", groups(("noun, verb", "ˈmɪnɪt"), ("adjective", "mʌɪˈnjuːt"))),
+            ("reads", "read", groups(("verb, noun", "riːd"), ("past tense, past participle read", "red"))),
+        ] {
+            XCTAssertEqual(
+                WrittenForm.make(word: word, headword: headword, groups: readings) { _ in [] },
+                WrittenForm(headword: headword, groups: readings), word
+            )
+        }
+    }
+
     func testEdgeCaseNoDictionaryDataGivesNoCaption() {
         let reading = SentenceSpeech.reading(word: "GlossPop", context: .empty, accent: .british)
         XCTAssertNil(SentenceSpeech.caption(reading))

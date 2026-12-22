@@ -30,16 +30,41 @@ extension SystemDictionary {
     private static func pronunciationGroups(for term: String, skippingRedirects: Bool) -> [PronunciationGroup] {
         let t = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return [] }
-        let range = CFRangeMake(0, t.utf16.count)
-        guard let raw = DCSCopyTextDefinition(nil, t as CFString, range)?.takeRetainedValue() as String?,
-              let entry = parse(raw: raw, term: t) else { return [] }
-        if skippingRedirects, isRedirect(headword: entry.headword, from: t) { return [] }
+        guard let (raw, key) = rawText(for: t), let entry = parse(raw: raw, term: key) else { return [] }
+        if skippingRedirects, isRedirect(headword: entry.headword, from: key) { return [] }
         // Pipe-less layouts are pinyin entries; they carry no IPA and have no homograph records worth reading.
         guard raw.contains(" | "),
               let texts = DictionaryRecords.shared?.homographTexts(of: entry.headword, publicText: raw),
-              texts.count > 1 else { return entry.pronunciations }
+              texts.count > 1 else { return withBritishReading(sharingBritishReadings(entry.pronunciations), of: entry.headword) }
         let groups = pronunciationGroups(fromEntries: texts.map { pronunciationReadings(inEntry: $0, term: entry.headword) })
-        return groups.isEmpty ? entry.pronunciations : groups
+        return withBritishReading(sharingBritishReadings(groups.isEmpty ? entry.pronunciations : groups), of: entry.headword)
+    }
+
+    /// A part of speech printed with an American transcription alone takes the British one of another part of speech
+    /// that sounds the same in American: the adjective "upset" has only ˌəpˈsɛt, the verb ˌʌpˈsɛt and ˌəpˈsɛt.
+    static func sharingBritishReadings(_ groups: [PronunciationGroup]) -> [PronunciationGroup] {
+        groups.map { group in
+            guard !group.variants.isEmpty, group.variants.allSatisfy({ $0.accent == .american }) else { return group }
+            let american = Set(group.variants.map(\.ipa))
+            let twin = groups.first { other in
+                other.variants.contains { $0.accent == .british } && !american.isDisjoint(with: other.variants.filter { $0.accent == .american }.map(\.ipa))
+            }
+            guard let british = twin?.variants.filter({ $0.accent == .british }) else { return group }
+            return PronunciationGroup(label: group.label, variants: british + group.variants)
+        }
+    }
+
+    /// `groups`, and the British monolingual dictionary's transcription when they have only American ones: the
+    /// bilingual dictionary gives "Berkshire" in its American pronunciation alone.
+    static func withBritishReading(
+        _ groups: [PronunciationGroup], of headword: String,
+        british: (String) -> String? = { DictionaryRecords.shared?.exactText(for: $0, in: "com.apple.dictionary.ODE") }
+    ) -> [PronunciationGroup] {
+        guard groups.count == 1, let group = groups.first, group.variants.allSatisfy({ $0.accent == .american }), !group.variants.isEmpty,
+              let text = british(headword) else { return groups }
+        let found = pronunciationGroups(fromEntries: [pronunciationReadings(inEntry: text, term: headword)]).first?.variants ?? []
+        let variants = found.filter { $0.accent != .american }.map { PronunciationVariant(accent: .british, ipa: $0.ipa) }
+        return [PronunciationGroup(label: group.label, variants: variants + group.variants)]
     }
 
     /// Whether `text` is an entry for `headword` itself rather than a related record that the
@@ -132,6 +157,44 @@ struct DictionaryRecords: @unchecked Sendable {
                 return string(copyData(record, Self.plainTextVersion)?.takeRetainedValue())
             }
             if let matching = Self.matchingTexts(texts, for: headword, publicText: publicText) { return matching }
+        }
+        return nil
+    }
+
+    /// Every record the dictionary of `publicText` returns for `term`: its homographs and the words it is a form of.
+    /// nil when no dictionary has that text among them.
+    func records(for term: String, publicText: String) -> [SystemDictionary.Record]? {
+        search(term) { _, found in found.contains { $0.text == publicText } ? found : nil }
+    }
+
+    /// The first entry headed by `term`, in its own case if there is one, from any active dictionary or the one named.
+    func exactText(for term: String, in dictionary: String? = nil) -> String? {
+        search(term, in: dictionary) { _, found in
+            (found.first { SystemDictionary.heads(of: $0, term: term).contains(term) }
+                ?? found.first { SystemDictionary.heads(of: $0, term: term).contains { $0.caseInsensitiveCompare(term) == .orderedSame } })?.text
+        }
+    }
+
+    /// Asks the active dictionaries for `term` in the user's order until `choose` finds what it wants in one's records.
+    private func search<T>(
+        _ term: String, in wanted: String? = nil, _ choose: (_ dictionary: String, _ records: [SystemDictionary.Record]) -> T?
+    ) -> T? {
+        for dictionary in array(active()?.takeUnretainedValue(), ofType: dictionaryType) ?? [] {
+            // The Wikipedia "dictionary" queries the network; never touch it.
+            guard let id = string(identifier(dictionary)?.takeUnretainedValue()), !id.localizedCaseInsensitiveContains("wikipedia"),
+                  wanted == nil || id == wanted,
+                  let found = array(records(dictionary, term as CFString, 0, 0)?.takeRetainedValue(), ofType: recordType) else { continue }
+            var seen: Set<String> = []
+            let texts = found.compactMap { record -> SystemDictionary.Record? in
+                guard let name = string(headword(record)?.takeUnretainedValue()),
+                      let text = string(copyData(record, Self.plainTextVersion)?.takeRetainedValue()),
+                      !text.hasPrefix("<"), seen.insert(text).inserted else { return nil }
+                let word = Self.withoutPinyin(name)
+                return SystemDictionary.Record(
+                    name: word, text: text, pinyin: name.dropFirst(word.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
+            if let chosen = choose(id, texts) { return chosen }
         }
         return nil
     }

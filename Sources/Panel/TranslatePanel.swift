@@ -39,6 +39,9 @@ final class PanelModel {
     // translation + AI bilingual section.
     var systemEntry: SystemDictionary.Entry?
     var quickTranslation: QuickTranslation?
+    /// Likely spellings of a word the dictionary does not have. They belong to the card: resetting it for
+    /// the same request keeps them.
+    var spellingSuggestions: [String] = []
     var aiEntry: DictionaryEntry?          // AI bilingual dictionary result
     var aiState: AIDictState = .none       // AI section: none / loading / done / failed
     var aiWaitingLong: Bool = false        // set after 10 s while the AI dictionary is still loading
@@ -293,6 +296,7 @@ final class PanelModel {
         stopCardSpeech()
         runsCache.clear()
         startedPassageText = nil
+        if context == nil || context?.cardID != self.context?.cardID { spellingSuggestions = [] }
         self.context = context
         speechCardID = context?.cardID
         instant = ""
@@ -749,6 +753,7 @@ struct ResultCardContent: View {
         let tokenisedTranslation = tokenised.flatMap { $0.side == .translation ? tokens($0) : nil }
         VStack(alignment: .leading, spacing: 8) {
             if model.isWordCard {
+                spellings
                 WordPhraseCard(model: model, onResultEvent: onResultEvent)
             } else {
                 if let tokenised, tokenised.side == .source {
@@ -767,10 +772,19 @@ struct ResultCardContent: View {
                 } else {
                     plainBody(translation: tokenisedTranslation)
                 }
+                spellings   // after the message that the word is missing
             }
         }
         .textSelection(.enabled)   // the WHOLE card is copyable, not a lucky subset
         .cardWidth(cardStyle)
+    }
+
+    @ViewBuilder private var spellings: some View {
+        if !model.spellingSuggestions.isEmpty, let cardID = model.context?.cardID {
+            SpellingSuggestions(suggestions: model.spellingSuggestions) {
+                onResultEvent(.lookUp(cardID: cardID, text: $0))
+            }
+        }
     }
 
     private func tokens(_ side: TokenisedSide) -> TokenisedTextView? {
@@ -1006,6 +1020,31 @@ struct DictionaryCard: View {
     }
 }
 
+/// "Did you mean" and the likely spellings of a word the dictionary does not have, each a link that looks
+/// it up. They wrap like running text.
+struct SpellingSuggestions: View {
+    @Environment(\.cardStyle) private var cardStyle
+    let suggestions: [String]
+    let onChoose: (String) -> Void
+
+    var body: some View {
+        TokenFlowLayout(lineSpacing: 4) {
+            Text("Did you mean").foregroundStyle(.secondary)
+            ForEach(suggestions, id: \.self) { suggestion in
+                Text("  ").layoutValue(key: TokenFlowLayout.RoleKey.self, value: .space)
+                Button { onChoose(suggestion) } label: {
+                    Text(suggestion).foregroundStyle(Color(nsColor: .linkColor))
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help(String(localized: "Look up “\(suggestion)”"))
+            }
+        }
+        .font(cardStyle.callout)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 // Word/phrase: macOS system section (instant/offline) or quick on-device translation on top,
 // AI bilingual section below (loading→result/fail). The top section is NEVER replaced by AI.
 struct WordPhraseCard: View {
@@ -1044,7 +1083,9 @@ struct WordPhraseCard: View {
                                     .font(cardStyle.caption)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
-                            } else if !model.compact {   // Compact mode shows the spinner alone until the request runs long.
+                            } else if !model.compact, model.subtitle.isEmpty {
+                                // Compact mode shows the spinner alone until the request runs long; so does a
+                                // footer that already says the AI dictionary is being asked.
                                 Text("Loading the AI dictionary…").font(cardStyle.caption).foregroundStyle(.secondary)
                             }
                         }

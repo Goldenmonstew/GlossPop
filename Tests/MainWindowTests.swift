@@ -7,8 +7,24 @@ import XCTest
 @MainActor
 final class MainWindowTests: XCTestCase {
     private final class FixedSuggestions: LookUpSuggestionSource {
+        var corrections: [String: [String]] = [:]
         func completions(of prefix: String, language: String) -> [String] { ["\(prefix)ward", "\(prefix)wardly"] }
-        func corrections(of word: String, language: String) -> [String]? { nil }
+        func corrections(of word: String, language: String) -> [String]? { corrections[word] }
+        func headwords(startingWith prefix: String) -> [String] { [] }
+    }
+
+    /// "danke" is right in German, "accomodate" in Italian; the Norwegian checker accepts anything.
+    private final class LanguageCheckers: LookUpSuggestionSource {
+        func completions(of prefix: String, language: String) -> [String] { [] }
+        func corrections(of word: String, language: String) -> [String]? {
+            switch (language, word) {
+            case ("de", "danke"), ("it", "accomodate"), ("nb", _): nil
+            case ("en", "danke"): ["dank"]
+            case ("en", "accomodate"): ["accommodate"]
+            case ("en", "beleive"): ["believe"]
+            default: []
+            }
+        }
         func headwords(startingWith prefix: String) -> [String] { [] }
     }
 
@@ -101,6 +117,38 @@ final class MainWindowTests: XCTestCase {
     private var listed: [String] { controller.input.model.suggestions.map(\.text) }
 
     // MARK: Copied text
+
+    /// The services the window and the card share look up a phrasal verb or a compound the Mac's dictionary knows
+    /// as a phrase, not as a sentence to translate.
+    func testATermTheDictionaryKnowsIsClassifiedAsAPhrase() throws {
+        try XCTSkipUnless(SystemDictionary.isTerm("check-in") && SystemDictionary.isTerm("give up"),
+                          "No English dictionary with these terms on this Mac.")
+        let services = makeServices()
+        services.asksAIOnMiss = { false }
+        XCTAssertEqual(services.classify("give up").kind, .sentence, "without the AI dictionary only a translation helps")
+        services.asksAIOnMiss = { true }
+        XCTAssertEqual(services.classify("give up").kind, .phrase)
+        XCTAssertEqual(services.classify("check-in").kind, .phrase)
+        XCTAssertEqual(services.classify("check-in").sourceCode, "en")
+        XCTAssertEqual(services.classify("Come here").kind, .sentence)
+    }
+
+    /// "danke" is right in German, whatever the English checker makes of it.
+    func testAWordRightInTheLanguageItWasRecognisedAsGetsNoSuggestions() {
+        let services = controller.flow.services
+        services.spellingLanguages = { ["en"] }
+        let checkers = LanguageCheckers()
+        services.suggestionSource = checkers
+        XCTAssertEqual(controller.flow.spellingSuggestions(for: "danke", kind: .word, sourceLanguage: "de"), [])
+        XCTAssertEqual(controller.flow.spellingSuggestions(for: "danke", kind: .word, sourceLanguage: "auto"), ["dank"])
+        for (word, language, confidence, isCertain) in [
+            ("danke", "de", 0.96, true), ("accomodate", "it", 0.94, false), ("beleive", "nb", 0.96, false), ("danke", "fr", 0.99, false),
+        ] {
+            XCTAssertEqual(
+                LookUpSuggestions.isCertainly(word, in: language, source: checkers, confidence: { _, _ in confidence }), isCertain, word
+            )
+        }
+    }
 
     func testTextCopiedElsewhereIsLookedUpOnComingBack() async throws {
         leave()
@@ -396,6 +444,28 @@ final class MainWindowTests: XCTestCase {
             try await settle()
             XCTAssertFalse(window.model.isVocabularySaved)
         }
+    }
+
+    func testAMisspeltWordOffersSpellingsThatAreLookedUpInTheField() async throws {
+        let services = controller.flow.services
+        let misspellings = FixedSuggestions()
+        misspellings.corrections = ["xqzvw": ["quiz", "quaver"]]
+        services.suggestionSource = misspellings
+        services.spellingLanguages = { ["en"] }
+        controller.flow.lookUp("xqzvw")   // a miss in any dictionary
+        try await settle()
+        XCTAssertEqual(controller.model.spellingSuggestions, ["quiz", "quaver"])
+        XCTAssertTrue(controller.model.instant.contains("xqzvw"), "the card still says the word is missing")
+        let card = try XCTUnwrap(controller.model.context?.cardID)
+        controller.flow.handle(.lookUp(cardID: UUID(), text: "quaver"))
+        XCTAssertEqual(lookedUp, [], "a spelling offered on an earlier card does nothing")
+        controller.flow.handle(.lookUp(cardID: card, text: "quiz"))
+        XCTAssertEqual(lookedUp, ["quiz"], "it goes through the field, as if typed")
+        XCTAssertEqual(controller.input.model.text, "quiz")
+
+        controller.flow.lookUp("hedge")
+        try await settle()
+        XCTAssertEqual(controller.model.spellingSuggestions, [], "a word the dictionary has gets none")
     }
 
     func testAClosedWindowLeavesNothingBehind() async throws {

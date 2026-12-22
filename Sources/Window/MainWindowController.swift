@@ -38,6 +38,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         flow = TranslationFlow(surface: page, services: services)
         super.init()
         flow.startObserving()
+        flow.onLookUpSuggestion = { [weak self] in self?.input.lookUp($0) }
     }
 
     // MARK: - Showing

@@ -10,9 +10,11 @@ enum CambridgeDictionaryLink {
 
     /// Whether a selection can be an English headword: detected as English, or written only in the ASCII
     /// letters English words and phrases use (`HeadwordReadings.isLatinWord`) whatever other language the
-    /// recogniser guessed, because it judges spelling alone ("Merriam" is detected as Portuguese).
+    /// recogniser guessed, because it judges spelling alone ("Merriam" is detected as Portuguese). An ampersand
+    /// between letters is part of a name ("AT&T", "B&B").
     static func looksEnglish(_ term: String, sourceLanguage: String) -> Bool {
-        HeadwordReadings.isEnglish(sourceLanguage) || HeadwordReadings.isLatinWord(term)
+        let letters = term.replacingOccurrences(of: #"(?<=[A-Za-z])&(?=[A-Za-z])"#, with: " ", options: .regularExpression)
+        return HeadwordReadings.isEnglish(sourceLanguage) || HeadwordReadings.isLatinWord(letters)
     }
 
     /// Whether a selection the classifier made a sentence reads like a phrase: the classifier's phrase rule

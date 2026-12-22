@@ -172,7 +172,7 @@ extension SystemDictionary {
     private static let sectionFieldMatter: String = {
         let form = #"[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*"#
         let inflections = #"(?:\s+\(\#(form)(?:(?:\s*,\s*(?:or\s+)?|\s+or\s+)\#(form))*\))?"#
-        return #"\#(inflections)(?:\s+\d+)?(?:\s*\[[^\[\]|]*\])*\s*"#
+        return #"\#(inflections)(?:\s+(?:un)?countable(?:\s+and\s+(?:un)?countable)?)?(?:\s+\d+)?(?:\s*\[[^\[\]|]*\])*\s*"#
     }()
 
     private static func hasDistinctiveTranscription(_ variants: [PronunciationVariant]) -> Bool {

@@ -8,12 +8,16 @@ enum ScreenTextCapture {
     enum Failure: Error, Equatable { case permissionMissing, captureFailed }
 
     /// nil when the user pressed Esc instead of choosing an area.
-    static func selectArea() async throws -> CGImage? {
-        guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess()   // shows the system dialog once, and lists GlossPop in Settings
+    static func selectArea(
+        with tool: URL = URL(fileURLWithPath: "/usr/sbin/screencapture"),
+        isAllowed: () -> Bool = { CGPreflightScreenCaptureAccess() },
+        askForAccess: () -> Void = { CGRequestScreenCaptureAccess() }   // shows the system dialog once, and lists GlossPop in Settings
+    ) async throws -> CGImage? {
+        guard isAllowed() else {
+            askForAccess()
             throw Failure.permissionMissing
         }
-        return try await capture(with: URL(fileURLWithPath: "/usr/sbin/screencapture"))
+        return try await capture(with: tool)
     }
 
     /// Runs `tool` with the path to write the image to as its last argument.

@@ -9,35 +9,38 @@ enum SyntheticCopyCapture {
     /// Told when the clipboard had to be restored a second time, with the change count the first time left.
     static var onLateRestore: ((Int) -> Void)?
 
-    static func capture(timeout: TimeInterval = 0.4) -> String? {
+    /// `copy` asks the app in front to copy its selection; without one nothing is copied and the clipboard is left alone.
+    static func capture(
+        timeout: TimeInterval = 0.4, pasteboard pb: NSPasteboard = .general, copy: @MainActor () -> Void = { postCmdC() }
+    ) -> String? {
         guard !inProgress else { return nil }
         inProgress = true
         defer { inProgress = false }
 
-        let pb = NSPasteboard.general
         // If we can't FULLY snapshot (promised/deferred types), don't touch the clipboard at all.
         guard let saved = snapshot(pb) else { return nil }
         let before = pb.changeCount
 
-        postCmdC()
+        copy()
         let deadline = Date().addingTimeInterval(timeout)
         while pb.changeCount == before, Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
         }
         let copied = (pb.changeCount != before) ? pb.string(forType: .string) : nil
 
-        restore(saved, to: pb)
+        if pb.changeCount != before { restore(saved, to: pb) }
         // A synthetic ⌘C can land AFTER we restored (slow app) → restore once more shortly so the user's
         // clipboard isn't left mutated.
-        scheduleLateRestore(saved, afterRestoreCount: pb.changeCount)
+        scheduleLateRestore(saved, to: pb, afterRestoreCount: pb.changeCount)
 
         guard let text = copied, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return text
     }
 
-    private static func scheduleLateRestore(_ saved: [[NSPasteboard.PasteboardType: Data]], afterRestoreCount: Int) {
+    private static func scheduleLateRestore(
+        _ saved: [[NSPasteboard.PasteboardType: Data]], to pb: NSPasteboard, afterRestoreCount: Int
+    ) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            let pb = NSPasteboard.general
             guard pb.changeCount != afterRestoreCount else { return }
             restore(saved, to: pb)   // a late write happened → undo it
             onLateRestore?(afterRestoreCount)

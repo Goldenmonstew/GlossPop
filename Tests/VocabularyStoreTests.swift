@@ -210,6 +210,15 @@ final class VocabularyStoreTests: XCTestCase {
         )
     }
 
+    /// British and American spellings are two entries; a capital at the start of a sentence is not.
+    func testSpellingVariantsStaySeparateAndCapitalsDoNot() throws {
+        let location = try makeLocation()
+        defer { try? FileManager.default.removeItem(at: location.directory) }
+        let store = VocabularyStore(fileURL: location.file)
+        for term in ["colour", "color", "hedge", "Hedge"] { _ = try store.upsert(systemDraft(term: term)) }
+        XCTAssertEqual(store.count, 3)
+    }
+
     func testEmptySnapshotLayersAreDiscardedAndCannotCreateAIOnlyEntry() throws {
         let location = try makeLocation()
         defer { try? FileManager.default.removeItem(at: location.directory) }

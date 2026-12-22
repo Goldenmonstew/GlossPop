@@ -9,10 +9,10 @@ enum LookUpPolicy {
         let asksForWordings: Bool
     }
 
-    /// The text to look up, or nil when there is nothing to look up.
+    /// The text to look up (`SelectionText.prepared`), or nil when there is nothing to look up.
     static func query(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        let prepared = SelectionText.prepared(text)
+        return prepared.isEmpty ? nil : prepared
     }
 
     /// Whether `source` is the reader's own language, given here as `first`, so that the answer is in the

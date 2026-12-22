@@ -25,6 +25,13 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(all.first?.result, "你好 v2")
     }
 
+    func testAWordWrittenWithAComposedOrADecomposedAccentIsOneEntry() {
+        HistoryStore.isEnabled = true
+        HistoryStore.record(source: "caf\u{E9}", result: "咖啡馆", subtitle: "x")
+        HistoryStore.record(source: "cafe\u{301}", result: "咖啡馆", subtitle: "x")
+        XCTAssertEqual(HistoryStore.all().count, 1)
+    }
+
     func testDisabledDoesNotRecord() {
         HistoryStore.isEnabled = false
         HistoryStore.record(source: "x", result: "y", subtitle: "z")

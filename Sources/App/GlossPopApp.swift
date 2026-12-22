@@ -566,6 +566,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         panel.onAction = { [weak self] in self?.cardFlow.perform($0) }
         panel.onResultEvent = { [weak self] in self?.cardFlow.handle($0) }
+        // Below the look-up field, a chosen spelling goes into the field; at the pointer the card shows it.
+        cardFlow.onLookUpSuggestion = { [weak self] text in
+            guard let self else { return }
+            if self.panel.anchorWindow != nil { self.lookUp.input.lookUp(text) } else { self.cardFlow.lookUp(text) }
+        }
     }
 
     private func presentRequestedDemos() {
@@ -935,7 +940,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         captureInProgress = false
         guard TranslationFlowPolicy.acceptsCapture(requestID: id, currentRequestID: cardFlow.requestSeq) else { return }
         switch capture {
-        case .text(let selection, _):
+        case .text(let captured, _):
+            let prepared = SelectionText.prepared(captured)
+            let selection = prepared.isEmpty ? captured : prepared
             let classified = services.classify(selection)
             cardFlow.translate(
                 cardFlow.context(for: selection, classified: classified), classified: classified, id: id, startedAt: start

@@ -233,6 +233,19 @@ final class HeadwordReadingsTests: XCTestCase {
         XCTAssertNil(HeadwordReadings.language(sourceLanguage: "auto", headword: "café", groups: []))
     }
 
+    func testALoneGreekLetterIsReadInEnglishByItsName() throws {
+        // Detected as Greek, "μ" would be read by a Greek voice while its entry prints /mjuː/.
+        XCTAssertEqual(HeadwordReadings.language(sourceLanguage: "el", headword: "μ", groups: []), "en")
+        XCTAssertEqual(HeadwordReadings.language(sourceLanguage: "el", headword: "μα", groups: []), "el")
+        let group = try XCTUnwrap(GreekLetterName.reading(of: "μ")).group
+        let rows = HeadwordReadings.rows(language: "en", groups: [group], printed: "", hasVoice: true)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.items.first?.text, "/mjuː/")
+        XCTAssertEqual(rows.first?.items.compactMap(\.button?.accent), [.british, .american])
+        XCTAssertEqual(HeadwordReadings.buttonTranscription(groups: [group], group: 0, accent: .british), "mjuː")
+        XCTAssertEqual(HeadwordReadings.buttonTranscription(groups: [group], group: 0, accent: .american), "mju")
+    }
+
     func testExpectedBehaviourGroupsAreLookedUpForEnglishAndUndetectedLatinText() {
         XCTAssertTrue(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "en", headword: "record"))
         XCTAssertTrue(HeadwordReadings.shouldLookUpGroups(sourceLanguage: "auto", headword: "look up"))

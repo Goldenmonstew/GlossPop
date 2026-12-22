@@ -118,4 +118,30 @@ final class LookUpPanelTests: XCTestCase {
         XCTAssertFalse(controller.isVisible)
         XCTAssertEqual(controller.input.model.text, "awk", "the text is kept for the next time")
     }
+
+    /// Letter by letter, the list follows the text and nothing is looked up.
+    func testTypingUpdatesTheSuggestionsWithoutLookingAnythingUp() async throws {
+        for (letters, first) in [("he", "heward"), ("l", "helward"), ("d", "heldward")] {
+            try await type(letters)
+            XCTAssertEqual(controller.input.model.suggestions.first?.text, first)
+        }
+        XCTAssertEqual(lookedUp, [])
+    }
+
+    func testFastTypingAsksForSuggestionsOnce() async throws {
+        let counting = CountingSuggestions()
+        controller.input.suggestionSource = counting
+        for letter in ["h", "e", "l", "d"] {
+            try editor().insertText(letter, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try await settle()
+        XCTAssertEqual(counting.asked, ["held"])
+    }
+
+    private final class CountingSuggestions: LookUpSuggestionSource {
+        private(set) var asked: [String] = []
+        func completions(of prefix: String, language: String) -> [String] { asked.append(prefix); return ["\(prefix)ward"] }
+        func corrections(of word: String, language: String) -> [String]? { nil }
+        func headwords(startingWith prefix: String) -> [String] { [] }
+    }
 }

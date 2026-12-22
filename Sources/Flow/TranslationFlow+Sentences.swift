@@ -17,7 +17,8 @@ extension TranslationFlow {
             defaults: .standard, supportsSystemTranslation: AppleSentenceTranslator.isSupported
         )
         let request = InstantSentenceRequest(
-            text: context.source, sourceLanguage: recognisedSource, targetCode: context.targetLanguage
+            text: NumericDates.spelledOut(in: context.source, language: recognisedSource?.languageCode?.identifier),
+            sourceLanguage: recognisedSource, targetCode: context.targetLanguage
         )
         let stage = SentenceInstantStage(
             id: id, context: context, plan: plan, request: request, engine: engine,

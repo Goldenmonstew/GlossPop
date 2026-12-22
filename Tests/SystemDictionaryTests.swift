@@ -124,6 +124,20 @@ final class SystemDictionaryTests: XCTestCase {
         XCTAssertNil(SystemDictionary.parse(raw: raw, term: "ice cream"))
     }
 
+    func testAPipeInsideADefinitionWithoutATranscriptionStaysInTheBody() throws {
+        let raw = "@ symbol 1 used in email addresses between the name and the domain: someone@example.com. "
+            + "2 at, used for a price per item: 3 pens @ £1 each | a room @ £80 a night."
+        let entry = try XCTUnwrap(SystemDictionary.parse(raw: raw, term: "@"))
+        XCTAssertEqual(entry.headword, "@")
+        XCTAssertEqual(entry.pronunciation, "")
+        XCTAssertTrue(entry.body.hasPrefix("symbol"), entry.body)
+        XCTAssertTrue(entry.body.contains("a room @ £80 a night"), entry.body)
+
+        let piped = try XCTUnwrap(SystemDictionary.parse(raw: "hedge | hɛdʒ | noun a fence or boundary formed by bushes", term: "hedge"))
+        XCTAssertEqual(piped.headword, "hedge")
+        XCTAssertEqual(piped.pronunciation, "hɛdʒ")
+    }
+
     func testPipelessPhraseGuardRejectsFirstWordHit() {
         // A pipe-less entry that opens with only the FIRST word of a spaced phrase is a sub-term hit.
         XCTAssertNil(SystemDictionary.parse(raw: "ice noun frozen water", term: "ice sculpture festival"))
