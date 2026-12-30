@@ -3,6 +3,14 @@
     <channel>
         <title>GlossPop</title>
         <item>
+            <title>1.5.3</title>
+            <pubDate>Wed, 30 Dec 2026 15:49:48 +0000</pubDate>
+            <sparkle:version>34</sparkle:version>
+            <sparkle:shortVersionString>1.5.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Goldenmonstew/GlossPop/releases/download/v1.5.3/GlossPop-1.5.3.dmg" length="11752503" type="application/octet-stream" sparkle:edSignature="NJimhaVa/ffFsKCHQZGCVAO37USA1nZ4udKAzI2gMWjFYU1x0C4rDqN1TnZ8+HGN1sn83L/6VMgffrX5ljWKDw=="/>
+        </item>
+        <item>
             <title>1.5.2</title>
             <pubDate>Wed, 30 Dec 2026 15:00:02 +0000</pubDate>
             <sparkle:version>33</sparkle:version>
@@ -17,14 +25,6 @@
             <sparkle:shortVersionString>1.5.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <enclosure url="https://github.com/Goldenmonstew/GlossPop/releases/download/v1.5.1/GlossPop-1.5.1.dmg" length="11730784" type="application/octet-stream" sparkle:edSignature="LTChhkR/PpPHEcf5NEUmqQa/Za1RkWrNGmEF/NtRDPiN8N77X0rqPZ9jMNkTUDF6FfhsJxbLfvDFIlbNbDqOBA=="/>
-        </item>
-        <item>
-            <title>1.5.0</title>
-            <pubDate>Sat, 19 Dec 2026 23:23:51 +0000</pubDate>
-            <sparkle:version>31</sparkle:version>
-            <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/Goldenmonstew/GlossPop/releases/download/v1.5.0/GlossPop-1.5.0.dmg" length="11258147" type="application/octet-stream" sparkle:edSignature="N+ss2K9NN1u36tNjjCJBxyVfZFB5CNkSLEFMxlLSVOCHAybQMl2jAuNWJlXNPrkocOChNmn+bGkLXpAg4ZS5DA=="/>
         </item>
     </channel>
 </rss>
