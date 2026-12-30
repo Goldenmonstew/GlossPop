@@ -1,20 +1,22 @@
 import AppKit
 
 /// Text copied in other apps since the window was last in front. It is asked for only when the user comes to
-/// the window, or presses the translate hotkey where GlossPop may not read the selection: nothing watches the
+/// the window, or presses the translate hotkey where GlossPop may not read the selection: nothing reads the
 /// clipboard meanwhile, and the clipboard is never changed.
 @MainActor
 final class CopiedText {
     private let pasteboard: NSPasteboard
     /// The clipboard's change count at the last look; nil until then, so what is there at launch is new.
     private var seen: Int?
-    private let countAtLaunch: Int
+    /// The change count when the app now in front came there.
+    private var countOnSwitch: Int
     private var countOnArrival: Int?
     private var observations: [NotificationObservation] = []
+    private var switches: NotificationObservation?
 
     init(pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
-        countAtLaunch = pasteboard.changeCount
+        countOnSwitch = pasteboard.changeCount
     }
 
     /// What is on the clipboard now is not to be looked up: it was copied in GlossPop, or while the window was
@@ -23,14 +25,25 @@ final class CopiedText {
 
     /// Runs `work`, whose own use of the clipboard does not make old text look new.
     func ignoringChanges<Value>(of work: () -> Value) -> Value {
-        let wasSeen = seen == pasteboard.changeCount
-        defer { if wasSeen { markSeen() } }
+        let count = pasteboard.changeCount
+        defer { restoredAgain(after: count) }
         return work()
     }
 
-    /// The clipboard, whose change count was `count`, had to be restored once more.
+    /// The clipboard, whose change count was `count`, holds the same as then, but GlossPop had to restore it.
     func restoredAgain(after count: Int) {
         if seen == count { markSeen() }
+        if countOnSwitch == count { countOnSwitch = pasteboard.changeCount }
+    }
+
+    /// Notes the change count, and nothing else, whenever another app comes to the front.
+    func followAppSwitches(center: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+        switches = NotificationObservation(
+            center: center, name: NSWorkspace.didActivateApplicationNotification, queue: nil
+        ) { [weak self] in
+            guard let self else { return }
+            countOnSwitch = pasteboard.changeCount
+        }
     }
 
     /// Follows the keyboard through GlossPop's own windows, the card included: what is copied while one of them
@@ -49,14 +62,24 @@ final class CopiedText {
     }
 
     /// The text to look up, once for each copy; nil when nothing was copied or it is not something to look up.
-    /// With `sinceLaunch`, what was on the clipboard at launch does not count as new either.
-    func takeNew(sinceLaunch: Bool = false) -> String? {
-        guard pasteboard.changeCount != seen ?? (sinceLaunch ? countAtLaunch : nil) else { return nil }
+    func takeNew() -> String? {
+        guard pasteboard.changeCount != seen else { return nil }
         markSeen()
         // The types can be read without the contents, so private items are never read at all.
         guard let types = pasteboard.types, CopiedTextPolicy.isReadable(types),
               let text = pasteboard.string(forType: .string) else { return nil }
         return CopiedTextPolicy.query(text)
+    }
+
+    /// The same, but only for text copied since the app in front came there: the user copied anything older for
+    /// another purpose, and would take its translation for that of the selection.
+    func takeCopiedInFrontApp() -> String? {
+        pasteboard.changeCount == countOnSwitch ? nil : takeNew()
+    }
+
+    /// What the card says above that text.
+    static func note(appName: String) -> String {
+        String(localized: "Copied text · GlossPop can't read your selection in “\(appName)”")
     }
 }
 

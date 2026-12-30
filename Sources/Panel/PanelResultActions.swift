@@ -16,6 +16,8 @@ struct PanelRequestContext: Equatable, Sendable {
     var asksForWordings = false
     /// A word or phrase of the reader's own language: the card offers to compare its translations.
     var offersComparison = false
+    /// What the card says first when it shows something other than the selection.
+    var sourceNote: String? = nil
 }
 
 struct PanelResultPayload: Equatable, Sendable {

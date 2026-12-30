@@ -3,9 +3,12 @@ import XCTest
 
 @MainActor
 final class AccessibilityPermissionTests: XCTestCase {
-    private func card(_ major: Int, _ minor: Int, app: String? = "Pages") -> TranslationFlowPolicy.MessageCard {
+    private func card(
+        _ major: Int, _ minor: Int, app: String? = "Pages", hasChosenApps: Bool = false
+    ) -> TranslationFlowPolicy.MessageCard {
         AccessibilityPermission.card(
-            appName: app, hotKey: "⌥X", on: .init(majorVersion: major, minorVersion: minor, patchVersion: 0)
+            appName: app, hasChosenApps: hasChosenApps, hotKey: "⌥X",
+            on: .init(majorVersion: major, minorVersion: minor, patchVersion: 0)
         )
     }
 
@@ -25,6 +28,18 @@ final class AccessibilityPermissionTests: XCTestCase {
         XCTAssertFalse(card(27, 2).title.contains("Pages"))
         XCTAssertTrue(card(27, 3).title.contains("Pages"))
         XCTAssertEqual(card(27, 3, app: nil).title, card(26, 4).title)
+    }
+
+    func testTheCardSaysHowToAddAnAppOnceOthersAreChosen() {
+        let first = card(27, 3), later = card(27, 3, hasChosenApps: true)
+        XCTAssertEqual(later.title, first.title)
+        XCTAssertNotEqual(later.detail, first.detail)
+        XCTAssertTrue(later.detail.contains("Pages"))
+        XCTAssertFalse(first.detail.contains("Pages"))
+        // Without a name there is nothing to say which app to add; older systems have no such list.
+        XCTAssertEqual(card(27, 3, app: nil, hasChosenApps: true), card(27, 3, app: nil))
+        XCTAssertEqual(card(27, 2, hasChosenApps: true), card(27, 2))
+        XCTAssertEqual(card(26, 4, hasChosenApps: true), card(26, 4))
     }
 
     func testTheCardAlwaysOffersTheWayWithoutPermission() {

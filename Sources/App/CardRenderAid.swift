@@ -121,6 +121,7 @@ enum CardRenderAid {
 
     private static func renderView(_ model: PanelModel, dark: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            ResultCardNote(model: model)
             VStack(alignment: .leading, spacing: 6) {
                 if let headword = model.pinnedHeadword {
                     PinnedWordCardHeadword(model: model, headword: headword, onResultEvent: { _ in })
@@ -682,14 +683,24 @@ enum CardRenderAid {
         miss.action = .aiDictionary
         fixtures.append(Fixture(name: "word-offline-miss", model: miss))
 
-        let permission = AccessibilityPermission.card(
-            appName: "Pages", hotKey: "⌃⌘T", on: .init(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        let copiedWord = wordModel(
+            speech: speech, source: "schedule",
+            entry: entry("schedule", "BrE ˈʃɛdjuːl", "noun\n① a plan of times for things to happen"), groups: schedule
         )
-        let refused = PanelModel(compact: false, accentDisplay: { .both })
-        refused.instant = permission.title
-        refused.subtitle = permission.detail
-        refused.action = .openAccessibility
-        fixtures.append(Fixture(name: "permission", model: refused))
+        copiedWord.context?.sourceNote = CopiedText.note(appName: "Pages")
+        fixtures.append(Fixture(name: "word-copied", model: copiedWord))
+
+        for (name, hasChosenApps) in [("permission", false), ("permission-more", true)] {
+            let permission = AccessibilityPermission.card(
+                appName: "Pages", hasChosenApps: hasChosenApps, hotKey: "⌃⌘T",
+                on: .init(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+            )
+            let refused = PanelModel(compact: false, accentDisplay: { .both })
+            refused.instant = permission.title
+            refused.subtitle = permission.detail
+            refused.action = .openAccessibility
+            fixtures.append(Fixture(name: name, model: refused))
+        }
 
         let phrase = "substantial intellectual contribution"
         let quickLabel = SentenceTranslationPolicy.instantEngineLabel(for: .macOS)
@@ -816,6 +827,8 @@ enum CardRenderAid {
         let highlighted = englishModel()
         let captioned = englishModel()
         captioned.wordCaption = "record · verb · /rɪˈkɔːd/"
+        let copied = englishModel()
+        copied.context?.sourceNote = CopiedText.note(appName: "Pages")
         let translating = englishModel()
         translating.refining = true
         translating.refined = "请把会议录下来，"
@@ -890,6 +903,7 @@ enum CardRenderAid {
                 speech.speak(request)
             },
             Fixture(name: "sentence-en-source-translating", model: translating),
+            Fixture(name: "sentence-copied", model: copied),
             Fixture(name: "sentence-zh-source", model: chinese, compactDiffers: true),
             Fixture(name: "sentence-wordings", model: expressed),
             Fixture(name: "sentence-long", model: long),

@@ -27,6 +27,7 @@ final class TranslationServices {
         self.vocabularyStore = vocabularyStore
         self.openSettings = openSettings
         copiedText.followOwnWindows()
+        copiedText.followAppSwitches()
         SyntheticCopyCapture.onLateRestore = { [weak copiedText] in copiedText?.restoredAgain(after: $0) }
     }
 

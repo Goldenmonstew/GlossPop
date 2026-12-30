@@ -90,23 +90,47 @@ final class CopiedTextTests: XCTestCase {
         XCTAssertNil(copied.takeNew())
     }
 
-    func testTheHotkeyTakesOnlyWhatWasCopiedSinceLaunchOrItsLastUse() {
+    func testTheHotkeyTakesOnlyWhatWasCopiedInTheAppInFront() {
+        let center = NotificationCenter()
+        func switchApp() { center.post(name: NSWorkspace.didActivateApplicationNotification, object: nil) }
         copy("before launch")
         copied = CopiedText(pasteboard: pasteboard)
-        XCTAssertNil(copied.takeNew(sinceLaunch: true))
-        copy("after launch")
-        XCTAssertEqual(copied.takeNew(sinceLaunch: true), "after launch")
-        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+        copied.followAppSwitches(center: center)
+        XCTAssertNil(copied.takeCopiedInFrontApp())
+        copy("here")
+        XCTAssertEqual(copied.takeCopiedInFrontApp(), "here")
+        XCTAssertNil(copied.takeCopiedInFrontApp(), "once for each copy")
         copy("ours")
         copied.markSeen()
-        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+        XCTAssertNil(copied.takeCopiedInFrontApp())
         copy("password: hunter2")
-        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+        XCTAssertNil(copied.takeCopiedInFrontApp())
 
-        copy("before launch")
-        copied = CopiedText(pasteboard: pasteboard)
-        XCTAssertNil(copied.takeNew(sinceLaunch: true))
-        XCTAssertEqual(copied.takeNew(), "before launch", "the window still looks it up")
+        copy("in another app")
+        switchApp()
+        XCTAssertNil(copied.takeCopiedInFrontApp(), "it was copied for something else")
+        switchApp()
+        XCTAssertNil(copied.takeCopiedInFrontApp(), "nor does it count on the way back")
+        XCTAssertEqual(copied.takeNew(), "in another app", "the window still looks it up")
+        copy("in another app")
+        XCTAssertEqual(copied.takeCopiedInFrontApp(), "in another app", "copying the same text here asks for it")
+    }
+
+    func testRestoringTheClipboardDoesNotMakeOldTextLookCopiedInTheAppInFront() {
+        let center = NotificationCenter()
+        copied.followAppSwitches(center: center)
+        copy("in another app")
+        center.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        copied.ignoringChanges { copy("selection"); copy("in another app") }
+        XCTAssertNil(copied.takeCopiedInFrontApp())
+        let count = pasteboard.changeCount
+        copy("late selection"); copy("in another app")
+        copied.restoredAgain(after: count)
+        XCTAssertNil(copied.takeCopiedInFrontApp())
+    }
+
+    func testTheCardSaysWhichAppItCannotRead() {
+        XCTAssertTrue(CopiedText.note(appName: "Pages").contains("Pages"))
     }
 
     func testReadingASelectionThroughTheClipboardDoesNotMakeOldTextNew() {

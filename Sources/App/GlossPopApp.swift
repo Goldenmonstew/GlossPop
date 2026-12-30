@@ -939,23 +939,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let capture = services.copiedText.ignoringChanges { TextCapture.capture() }
         captureInProgress = false
         guard TranslationFlowPolicy.acceptsCapture(requestID: id, currentRequestID: cardFlow.requestSeq) else { return }
-        func translate(_ text: String) {
+        func translate(_ text: String, note: String? = nil) {
             let prepared = SelectionText.prepared(text)
             let selection = prepared.isEmpty ? text : prepared
             let classified = services.classify(selection)
-            cardFlow.translate(
-                cardFlow.context(for: selection, classified: classified), classified: classified, id: id, startedAt: start
-            )
+            var context = cardFlow.context(for: selection, classified: classified)
+            context.sourceNote = note
+            cardFlow.translate(context, classified: classified, id: id, startedAt: start)
         }
         switch capture {
         case .text(let captured, _):
             translate(captured)
         case .accessibilityDenied:
-            // Text the user has copied since the last press needs no permission.
-            if let copied = services.copiedText.takeNew(sinceLaunch: true) { return translate(copied) }
             let front = NSWorkspace.shared.frontmostApplication
+            // Text the user has just copied there needs no permission.
+            if let copied = services.copiedText.takeCopiedInFrontApp() {
+                return translate(copied, note: front?.localizedName.map(CopiedText.note(appName:)))
+            }
             AccessibilityPermission.request(for: front)   // the card says why, beside the system's dialog if there is one
-            let card = AccessibilityPermission.card(appName: front?.localizedName, hotKey: Self.hotKeyDisplay)
+            let card = AccessibilityPermission.card(
+                appName: front?.localizedName, hasChosenApps: AccessibilityPermission.hasChosenApps,
+                hotKey: Self.hotKeyDisplay
+            )
             cardFlow.present(instant: card.title, subtitle: card.detail, action: .openAccessibility)
         case .empty:
             cardFlow.present(instant: String(localized: "No text selected."), subtitle: String(localized: "Select some text, then press \(Self.hotKeyDisplay)"))

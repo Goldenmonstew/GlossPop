@@ -674,6 +674,7 @@ struct ResultCard: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
+            ResultCardNote(model: model)
             ScrollViewReader { proxy in
                 viewport.onChange(of: model.aiState) {
                     if model.aiState == .done, model.systemEntry != nil {
@@ -730,6 +731,18 @@ struct ResultCard: View {
         .scrollIndicators(.never)
         .frame(width: 332)
         .frame(maxHeight: ResultCardHeight.maximumScrollViewport)
+    }
+}
+
+/// Says what the card shows when that is not the selection.
+struct ResultCardNote: View {
+    @Environment(\.cardStyle) private var cardStyle
+    let model: PanelModel
+
+    var body: some View {
+        if let note = model.context?.sourceNote {
+            Text(note).font(cardStyle.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
