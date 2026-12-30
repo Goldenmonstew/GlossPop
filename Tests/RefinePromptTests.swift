@@ -9,7 +9,8 @@ final class RefinePromptTests: XCTestCase {
 
         XCTAssertEqual(messages.first, ["role": "system", "content": """
         You are a professional translator. Translate the source text accurately, naturally, and idiomatically \
-        into the target language. Output ONLY the translation — no notes, no quotes, no labels.
+        into the target language. Output ONLY the translation — no notes, no quotes, no labels. The source is \
+        plain text, and so is your reply: add no Markdown or other formatting that the source does not have.
         """])
         XCTAssertEqual(messages.last, [
             "role": "user", "content": "Translate the following text into ja. Output ONLY the translation.\n\nhello",

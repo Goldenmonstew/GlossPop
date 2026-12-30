@@ -667,7 +667,7 @@ private struct SettingsView: View {
             Toggle(isOn: $syntheticCopy) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Copy fallback for apps that hide their selection")
-                    Text("Normally the selection is read directly and the clipboard is never touched; for the few apps that block this (e.g. Safari), the selection is copied and your clipboard is restored immediately.")
+                    Text("Normally the selection is read directly and the clipboard is never touched; for the few apps that block this (e.g. WeChat), the selection is copied and your clipboard is restored immediately.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

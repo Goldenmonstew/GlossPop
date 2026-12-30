@@ -43,6 +43,7 @@ final class VocabularyExporterTests: XCTestCase {
                         register: "",
                         examples: [
                             .init(source: "会議を始めます。", target: "開始會議。"),
+                            .init(source: "会議中です。", target: "会議中です。"),
                         ],
                         synonyms: ["集会"]
                     ),
@@ -104,6 +105,7 @@ final class VocabularyExporterTests: XCTestCase {
         Translation: 會議
         Examples:
         - 会議を始めます。 — 開始會議。
+        - 会議中です。
         Synonyms: 集会
         """)
         XCTAssertEqual(rows[2][6], "")

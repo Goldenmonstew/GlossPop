@@ -37,6 +37,17 @@ final class StructuredJSONTests: XCTestCase {
         XCTAssertFalse(entry.isEmpty)
     }
 
+    func testAnExampleGivenBackAsItsOwnTranslationIsShownOnce() {
+        let entry = StructuredJSON.dictionary(from: ["senses": [["examples": [
+            ["source": "It was pure serendipity.", "target": "It was pure serendipity. "],
+            ["source": "It was pure serendipity.", "target": "这纯属机缘巧合。"],
+            ["source": "", "target": "这纯属机缘巧合。"],
+        ]]]])
+        let examples = entry.senses.first?.examples ?? []
+        XCTAssertEqual(examples.map(\.source), ["It was pure serendipity.", "It was pure serendipity.", ""])
+        XCTAssertEqual(examples.map(\.target), ["", "这纯属机缘巧合。", "这纯属机缘巧合。"])
+    }
+
     func testSentenceParsing() {
         let json = """
         {"refinedTranslation":"译","literalTranslation":"直","syntax":{"subject":"she","predicate":"walked",

@@ -32,6 +32,29 @@ final class SyntheticCopyCaptureTests: XCTestCase {
         XCTAssertEqual(items.first?.data(forType: .rtf), Data("{\\rtf1 x}".utf8))
     }
 
+    func testTheSelectionIsReadFromAnAppThatClearsTheClipboardWellBeforeItWrites() {
+        copy("what the user copied")
+        let name = pasteboard.name.rawValue
+        let text = SyntheticCopyCapture.capture(pasteboard: pasteboard) {
+            pasteboard.clearContents()
+            RunLoop.current.add(Timer(timeInterval: 0.15, repeats: false) { _ in
+                NSPasteboard(name: .init(name)).setString("hedge", forType: .string)
+            }, forMode: .default)
+        }
+        XCTAssertEqual(text, "hedge")
+        XCTAssertEqual(pasteboard.string(forType: .string), "what the user copied")
+    }
+
+    func testACopyWithoutTextIsNothingAndTheClipboardComesBack() {
+        copy("what the user copied")
+        XCTAssertNil(SyntheticCopyCapture.capture(timeout: 0.1, pasteboard: pasteboard) {
+            pasteboard.clearContents()
+            pasteboard.setData(Data([1, 2, 3]), forType: .png)
+        })
+        XCTAssertEqual(pasteboard.string(forType: .string), "what the user copied")
+        XCTAssertNil(pasteboard.data(forType: .png))
+    }
+
     func testWithNothingSelectedTheOldTextIsNotLookedUpAndTheClipboardIsLeftAlone() {
         copy("copied a while ago")
         let before = pasteboard.changeCount
@@ -44,6 +67,17 @@ final class SyntheticCopyCaptureTests: XCTestCase {
         copy("what the user copied")
         XCTAssertNil(SyntheticCopyCapture.capture(timeout: 0.05, pasteboard: pasteboard) {})
         copy("hedge")   // the slow app answers now
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(pasteboard.string(forType: .string), "what the user copied")
+    }
+
+    func testPressingAgainAfterALateCopyDoesNotTakeTheOldClipboardForTheSelection() async throws {
+        copy("what the user copied")
+        XCTAssertNil(SyntheticCopyCapture.capture(timeout: 0.05, pasteboard: pasteboard) {})
+        copy("hedge")   // the slow app answers now, and the user presses again
+        XCTAssertNil(SyntheticCopyCapture.capture(timeout: 0.7, pasteboard: pasteboard) {})
+        XCTAssertEqual(pasteboard.string(forType: .string), "what the user copied")
+        XCTAssertEqual(SyntheticCopyCapture.capture(pasteboard: pasteboard) { copy("hedge") }, "hedge")
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(pasteboard.string(forType: .string), "what the user copied")
     }

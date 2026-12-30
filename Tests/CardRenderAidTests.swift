@@ -15,13 +15,18 @@ final class CardRenderAidTests: XCTestCase {
         }
         let files = await CardRenderAid.renderAll(into: directory)
         // In light and dark: 22 word fixtures, 10 sentence fixtures and 2 footers; the four word fixtures
-        // without a system entry, two sentence fixtures and the footers also at the compact setting.
+        // without a system entry, two sentence fixtures and the footers also at the compact setting. And the
+        // permission card.
         let words = 18 * 2 + 4 * 2 * 2
         let sentences = 8 * 2 + 2 * 2 * 2
         let footers = 2 * 2 * 2
         let systemTranslation = ["sentence-system-translation-light.png", "sentence-system-translation-dark.png"]
         let localTranslation = ["sentence-local-translation-light.png", "sentence-local-translation-dark.png"]
-        XCTAssertEqual(files.count, words + sentences + footers + systemTranslation.count + localTranslation.count)
+        let permission = ["permission-light.png", "permission-dark.png"]
+        XCTAssertEqual(
+            files.count,
+            words + sentences + footers + permission.count + systemTranslation.count + localTranslation.count
+        )
         XCTAssertEqual(
             files.map(\.lastPathComponent).filter { $0.hasPrefix("word-system-and-ai-") },
             ["word-system-and-ai-light.png", "word-system-and-ai-dark.png"]

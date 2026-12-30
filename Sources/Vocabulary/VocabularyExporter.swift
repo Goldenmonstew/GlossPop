@@ -170,7 +170,8 @@ enum VocabularyExporter {
             append("Definition", value: sense.definition, to: &details)
             append("Translation", value: sense.translation, to: &details)
 
-            let examples = sense.examples.compactMap { example -> String? in
+            let examples = sense.examples.compactMap { saved -> String? in
+                let example = Example(source: saved.source, target: saved.target)
                 let values = [example.source, example.target].filter { !isBlank($0) }
                 guard !values.isEmpty else { return nil }
                 return "- " + values.joined(separator: " — ")

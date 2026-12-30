@@ -34,4 +34,19 @@ final class HotKeyTests: XCTestCase {
         XCTAssertNotEqual(try press(HotKeyAction.lookUp.rawValue), noErr)
         XCTAssertEqual(fired.count, 3)
     }
+
+    /// The real key, held for an instant.
+    func testEscIsHeldOnlyWhileThereIsSomethingToClose() throws {
+        var closed = 0
+        var escape: HotKey?
+        escape = HotKey(escape: {
+            closed += 1
+            escape = nil   // closing the card releases the key that closed it
+        })
+        XCTAssertNotNil(escape)
+        XCTAssertEqual(try press(HotKey.escapeID), noErr)
+        XCTAssertNotEqual(try press(HotKey.escapeID), noErr)
+        XCTAssertEqual(closed, 1)
+        XCTAssertFalse(HotKeyAction.allCases.map(\.rawValue).contains(HotKey.escapeID))
+    }
 }

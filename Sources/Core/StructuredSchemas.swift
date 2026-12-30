@@ -27,7 +27,18 @@ struct Sense: Sendable {
     var synonyms: [String] = []
     var register: String = ""
 }
-struct Example: Sendable { var source: String = ""; var target: String = "" }
+struct Example: Sendable {
+    var source: String
+    var target: String
+
+    /// A sentence given back as its own translation is shown once.
+    init(source: String = "", target: String = "") {
+        let isSameSentence = target.trimmingCharacters(in: .whitespacesAndNewlines)
+            == source.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.source = source
+        self.target = isSameSentence ? "" : target
+    }
+}
 struct Idiom: Sendable { var phrase: String = ""; var meaning: String = "" }
 
 struct SentenceAnalysis: Sendable {

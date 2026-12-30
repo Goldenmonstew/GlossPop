@@ -1,13 +1,13 @@
 import AppKit
 import ApplicationServices
 
-// Result of an on-demand capture. Tier-1 is AX-first (zero clipboard); Tier-2 synthetic-copy is OPT-IN
-// (off by default, PLAN §5.1) for apps that don't expose AX selected text.
+// Result of an on-demand capture. Tier-1 is AX-first (zero clipboard, SelectionReader); Tier-2 synthetic-copy is
+// OPT-IN (off by default, PLAN §5.1) for apps that don't tell their selection.
 enum CaptureResult: Equatable {
-    case text(String, synthetic: Bool)  // synthetic=true → Tier-2 used ⌘C (clipboard restored), not zero side-effect
-    case accessibilityDenied  // TCC not granted (kAXErrorAPIDisabled is authoritative)
+    case text(String, synthetic: Bool)  // synthetic=true → Tier-2 had the app copy it (clipboard restored), not zero side-effect
+    case accessibilityDenied  // TCC not granted, or not for this app (kAXErrorAPIDisabled is authoritative)
     case empty                // a real element, but nothing selected
-    case unreadable           // app exposes no AXSelectedText (Safari/Electron/secure fields)
+    case unreadable           // the app doesn't tell (WeChat, editors that draw their own text, password fields)
 }
 
 // AX-first selected-text capture (PLAN §5.1). Never touches the clipboard; never reads our own app.
@@ -24,39 +24,30 @@ enum TextCapture {
 
     static func capture() -> CaptureResult {
         if let ownWindow { return selection(in: ownWindow).map { .text($0, synthetic: false) } ?? .empty }
-        guard AXIsProcessTrusted() else { return .accessibilityDenied }
+        let front = NSWorkspace.shared.frontmostApplication
+        let access = AccessibilityPermission.access(to: front)
+        guard access != .none else { return .accessibilityDenied }
 
-        let selfPID = ProcessInfo.processInfo.processIdentifier
         let systemWide = AXUIElementCreateSystemWide()
-        _ = AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
-
-        var focused: CFTypeRef?
-        let focusErr = AXUIElementCopyAttributeValue(
-            systemWide, kAXFocusedUIElementAttribute as CFString, &focused)
-        if focusErr == .apiDisabled { return .accessibilityDenied }
-        guard focusErr == .success, let ref = focused,
-              CFGetTypeID(ref) == AXUIElementGetTypeID() else { return tier2Fallback() }
-        let element = ref as! AXUIElement
-        _ = AXUIElementSetMessagingTimeout(element, messagingTimeout)
-
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success else { return .unreadable }
-        if pid == selfPID { return .unreadable } // our own panel/window got focus — not a real source
-
-        var selected: CFTypeRef?
-        let selErr = AXUIElementCopyAttributeValue(
-            element, kAXSelectedTextAttribute as CFString, &selected)
-        switch selErr {
-        case .success:
-            // Whitespace-only selection → treat as empty (else the card shows a blank result).
-            if let string = selected as? String,
-               !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .text(string, synthetic: false) }
-            return .empty                      // real element, genuinely nothing selected
-        case .apiDisabled:
-            return .accessibilityDenied
-        default:
-            return tier2Fallback()             // Safari/Electron/secure: AX has no selected text → try Tier-2
+        _ = AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)   // for every element
+        // Access to chosen apps covers those apps, so ask the app itself; also when the system names no element.
+        let app = front.map { AXUIElementCreateApplication($0.processIdentifier) }
+        var focus = access == .allApps ? systemWide.focusedElement : (.noValue, nil)
+        if focus.value == nil, focus.status != .apiDisabled, let app { focus = app.focusedElement }
+        if focus.status == .apiDisabled { return .accessibilityDenied }
+        if let element = focus.value {
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(element, &pid) == .success else { return .unreadable }
+            // Our own panel has the keyboard, which is not a real source.
+            if pid == ProcessInfo.processInfo.processIdentifier { return .unreadable }
+            if let answer = SelectionReader.selection(of: element) { return answer }
         }
+        if let front, let answer = SelectionReader.selectionOnRequest(in: front) { return answer }
+
+        // Opt-in: have the app copy the selection (clipboard fully restored). Default stays .unreadable (zero clipboard).
+        guard CaptureConfig.syntheticCopyEnabled, let front else { return .unreadable }
+        let copied = SyntheticCopyCapture.capture { CopyMenuItem.choose(in: front.processIdentifier) }
+        return copied.map { .text($0, synthetic: true) } ?? .unreadable
     }
 
     /// The selection in one of GlossPop's own windows, asked of the view that has it, as the Services menu
@@ -78,11 +69,5 @@ enum TextCapture {
                 ? pasteboard.string(forType: .string) : nil
         }
         return text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-    }
-
-    /// Opt-in synthetic-⌘C fallback (clipboard fully restored). Default stays .unreadable (zero clipboard).
-    private static func tier2Fallback() -> CaptureResult {
-        guard CaptureConfig.syntheticCopyEnabled, let text = SyntheticCopyCapture.capture() else { return .unreadable }
-        return .text(text, synthetic: true)
     }
 }

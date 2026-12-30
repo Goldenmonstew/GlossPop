@@ -1,17 +1,20 @@
 import AppKit
 
 /// Text copied in other apps since the window was last in front. It is asked for only when the user comes to
-/// the window: nothing watches the clipboard meanwhile, and the clipboard is never changed.
+/// the window, or presses the translate hotkey where GlossPop may not read the selection: nothing watches the
+/// clipboard meanwhile, and the clipboard is never changed.
 @MainActor
 final class CopiedText {
     private let pasteboard: NSPasteboard
     /// The clipboard's change count at the last look; nil until then, so what is there at launch is new.
     private var seen: Int?
+    private let countAtLaunch: Int
     private var countOnArrival: Int?
     private var observations: [NotificationObservation] = []
 
     init(pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
+        countAtLaunch = pasteboard.changeCount
     }
 
     /// What is on the clipboard now is not to be looked up: it was copied in GlossPop, or while the window was
@@ -46,8 +49,9 @@ final class CopiedText {
     }
 
     /// The text to look up, once for each copy; nil when nothing was copied or it is not something to look up.
-    func takeNew() -> String? {
-        guard pasteboard.changeCount != seen else { return nil }
+    /// With `sinceLaunch`, what was on the clipboard at launch does not count as new either.
+    func takeNew(sinceLaunch: Bool = false) -> String? {
+        guard pasteboard.changeCount != seen ?? (sinceLaunch ? countAtLaunch : nil) else { return nil }
         markSeen()
         // The types can be read without the contents, so private items are never read at all.
         guard let types = pasteboard.types, CopiedTextPolicy.isReadable(types),

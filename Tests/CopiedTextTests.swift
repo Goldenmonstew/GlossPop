@@ -90,6 +90,25 @@ final class CopiedTextTests: XCTestCase {
         XCTAssertNil(copied.takeNew())
     }
 
+    func testTheHotkeyTakesOnlyWhatWasCopiedSinceLaunchOrItsLastUse() {
+        copy("before launch")
+        copied = CopiedText(pasteboard: pasteboard)
+        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+        copy("after launch")
+        XCTAssertEqual(copied.takeNew(sinceLaunch: true), "after launch")
+        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+        copy("ours")
+        copied.markSeen()
+        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+        copy("password: hunter2")
+        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+
+        copy("before launch")
+        copied = CopiedText(pasteboard: pasteboard)
+        XCTAssertNil(copied.takeNew(sinceLaunch: true))
+        XCTAssertEqual(copied.takeNew(), "before launch", "the window still looks it up")
+    }
+
     func testReadingASelectionThroughTheClipboardDoesNotMakeOldTextNew() {
         copy("old")
         copied.markSeen()

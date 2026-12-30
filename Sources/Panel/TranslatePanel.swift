@@ -396,7 +396,7 @@ final class TranslatePanelController: ResultSurface {
     private var hosting: NSHostingView<ResultCard>?
     private let monitorsDismissal: Bool
     private var monitors: [Any] = []
-    private var escTap: EscEventTap?
+    private var escKey: HotKey?
     private let streamingRefreshClock = ContinuousClock()
     private var streamingRefreshPacer = StreamingRefreshPacer()
     private var streamingRefreshTask: Task<Void, Never>?
@@ -589,24 +589,16 @@ final class TranslatePanelController: ResultSurface {
             self?.dismiss()
             return nil
         }
-        var collected: [Any] = [outsideClick, ownWindowClick, localEsc].compactMap { $0 }
-        // Consuming Esc tap (panel stays non-key, so a passive global monitor couldn't swallow Esc).
-        let tap = EscEventTap { [weak self] in self?.dismiss() }
-        if tap.start() {
-            escTap = tap
-        } else if let globalEsc = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown], handler: { [weak self] event in
-            if event.keyCode == 53 { self?.dismiss() }   // fallback: can't consume, but still dismisses
-        }) {
-            collected.append(globalEsc)
-        }
-        monitors = collected
+        monitors = [outsideClick, ownWindowClick, localEsc].compactMap { $0 }
+        // The card never has the keyboard, so in other apps Esc is a hotkey while it is open. It must not reach the
+        // app as well: an input method, Find bar or dialog there would act on it.
+        escKey = HotKey(escape: { [weak self] in self?.dismiss() })
     }
 
     private func removeMonitors() {
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors = []
-        escTap?.stop()
-        escTap = nil
+        escKey = nil
     }
 }
 
@@ -842,8 +834,7 @@ struct ResultCardFooter: View {
 
     private var actionTitle: String? {
         switch model.action {
-        case .openAccessibility: return String(localized: "Open Accessibility Settings")
-        case .openSettings: return String(localized: "Open Settings")
+        case .openAccessibility, .openSettings: return String(localized: "Open Settings")
         case .aiDictionary: return String(localized: "Explain with AI")
         case .compareWords: return String(localized: "Compare Words")
         case .findWordings: return String(localized: "Other Wordings")

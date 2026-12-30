@@ -939,19 +939,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let capture = services.copiedText.ignoringChanges { TextCapture.capture() }
         captureInProgress = false
         guard TranslationFlowPolicy.acceptsCapture(requestID: id, currentRequestID: cardFlow.requestSeq) else { return }
-        switch capture {
-        case .text(let captured, _):
-            let prepared = SelectionText.prepared(captured)
-            let selection = prepared.isEmpty ? captured : prepared
+        func translate(_ text: String) {
+            let prepared = SelectionText.prepared(text)
+            let selection = prepared.isEmpty ? text : prepared
             let classified = services.classify(selection)
             cardFlow.translate(
                 cardFlow.context(for: selection, classified: classified), classified: classified, id: id, startedAt: start
             )
+        }
+        switch capture {
+        case .text(let captured, _):
+            translate(captured)
         case .accessibilityDenied:
-            AccessibilityPermission.promptIfNeeded()   // system dialog only ever shows once; card persists
-            cardFlow.present(instant: String(localized: "GlossPop needs Accessibility permission to read your selection."),
-                    subtitle: String(localized: "System Settings ▸ Privacy & Security ▸ Accessibility"),
-                    action: .openAccessibility)
+            // Text the user has copied since the last press needs no permission.
+            if let copied = services.copiedText.takeNew(sinceLaunch: true) { return translate(copied) }
+            let front = NSWorkspace.shared.frontmostApplication
+            AccessibilityPermission.request(for: front)   // the card says why, beside the system's dialog if there is one
+            let card = AccessibilityPermission.card(appName: front?.localizedName, hotKey: Self.hotKeyDisplay)
+            cardFlow.present(instant: card.title, subtitle: card.detail, action: .openAccessibility)
         case .empty:
             cardFlow.present(instant: String(localized: "No text selected."), subtitle: String(localized: "Select some text, then press \(Self.hotKeyDisplay)"))
         case .unreadable:

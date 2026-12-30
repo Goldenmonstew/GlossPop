@@ -16,9 +16,12 @@ enum RefinePrompt {
     /// True when the prompts send only the first `maxSourceChars` characters of `source`.
     static func exceedsSourceLimit(_ source: String) -> Bool { source.count > maxSourceChars }
 
+    // The last sentence is for texts that mention bold, a link or a table: without it some models set those words
+    // in Markdown, notice, and go on to argue with themselves and translate again, all of it on the card.
     private static let translationSystem = """
     You are a professional translator. Translate the source text accurately, naturally, and idiomatically \
-    into the target language. Output ONLY the translation — no notes, no quotes, no labels.
+    into the target language. Output ONLY the translation — no notes, no quotes, no labels. The source is \
+    plain text, and so is your reply: add no Markdown or other formatting that the source does not have.
     """
 
     private static let revisionSystem = """

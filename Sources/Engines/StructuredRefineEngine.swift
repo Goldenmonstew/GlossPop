@@ -30,10 +30,13 @@ enum StructuredPrompt {
         switch kind {
         case .word, .phrase:
             // Bilingual entry: "definition" in the SECOND language, "translation" = the meaning in the FIRST.
+            // Examples are translated into the first language too, but not those of a word of that language:
+            // their "translation" would be the same sentence again.
             return """
             For the term below, return a JSON dictionary entry. "definition" MUST be written in \(second); \
-            "translation" MUST be the meaning in \(first); each example's "target" in \(first):
-            {"headword":"","pronunciation":"","senses":[{"partOfSpeech":"","definition":"(in \(second))","translation":"(in \(first))","examples":[{"source":"","target":"(in \(first))"}],"synonyms":[""],"register":""}],"idioms":[{"phrase":"","meaning":"(in \(first))"}]}
+            "translation" MUST be the meaning in \(first); each example is a "source" sentence in the language of \
+            the term, with its translation as "target" in \(first), or in \(second) when the term itself is \(first):
+            {"headword":"","pronunciation":"","senses":[{"partOfSpeech":"","definition":"(in \(second))","translation":"(in \(first))","examples":[{"source":"","target":"(in \(first) or \(second))"}],"synonyms":[""],"register":""}],"idioms":[{"phrase":"","meaning":"(in \(first))"}]}
             Term: \(s)
             """
         case .sentence:

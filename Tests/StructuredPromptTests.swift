@@ -9,6 +9,9 @@ final class StructuredPromptTests: XCTestCase {
                                       firstLanguage: "zh-Hans", secondLanguage: "en")
         XCTAssertTrue(p.contains("\"definition\" MUST be written in English"))
         XCTAssertTrue(p.contains("\"translation\" MUST be the meaning in Simplified Chinese"))
+        // An example of a word of the first language needs the other one, or it is "translated" into itself.
+        XCTAssertTrue(p.contains("as \"target\" in Simplified Chinese, or in English when the term itself is Simplified Chinese"))
+        XCTAssertTrue(p.contains("\"target\":\"(in Simplified Chinese or English)\""))
         XCTAssertTrue(p.contains("Term: serendipity"))
         XCTAssertFalse(p.contains("zh-Hans"))   // no raw BCP-47 codes leak into the prompt
     }
@@ -58,6 +61,6 @@ final class StructuredPromptTests: XCTestCase {
     func testLongSourceIsTruncated() {
         let long = String(repeating: "a", count: RefinePrompt.maxSourceChars + 500)
         let p = StructuredPrompt.user(kind: .word, source: long, firstLanguage: "zh-Hans", secondLanguage: "en")
-        XCTAssertLessThan(p.count, RefinePrompt.maxSourceChars + 600)   // template + capped source only
+        XCTAssertTrue(p.hasSuffix("\nTerm: " + String(repeating: "a", count: RefinePrompt.maxSourceChars)))
     }
 }

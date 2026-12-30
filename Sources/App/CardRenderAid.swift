@@ -682,6 +682,15 @@ enum CardRenderAid {
         miss.action = .aiDictionary
         fixtures.append(Fixture(name: "word-offline-miss", model: miss))
 
+        let permission = AccessibilityPermission.card(
+            appName: "Pages", hotKey: "⌃⌘T", on: .init(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        )
+        let refused = PanelModel(compact: false, accentDisplay: { .both })
+        refused.instant = permission.title
+        refused.subtitle = permission.detail
+        refused.action = .openAccessibility
+        fixtures.append(Fixture(name: "permission", model: refused))
+
         let phrase = "substantial intellectual contribution"
         let quickLabel = SentenceTranslationPolicy.instantEngineLabel(for: .macOS)
         let quick = QuickTranslation(text: "实质性的智力贡献", label: quickLabel, isFinished: true)
